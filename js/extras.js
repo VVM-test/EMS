@@ -605,6 +605,61 @@ export function isLocalAttemptLocked(scheduleId, rollNumber) {
   return Boolean(map[`${String(rollNumber).toLowerCase()}::${scheduleId}`]);
 }
 
+export function clearLocalAttemptLocksForRoll(rollNumber) {
+  if (!rollNumber) return 0;
+  const prefix = `${String(rollNumber).toLowerCase()}::`;
+  const map = readMap(LOCK_KEY);
+  let removed = 0;
+  Object.keys(map).forEach((k) => {
+    if (k.startsWith(prefix)) {
+      delete map[k];
+      removed += 1;
+    }
+  });
+  writeMap(LOCK_KEY, map);
+  return removed;
+}
+
+export function clearAllLocalAttemptLocks() {
+  const map = readMap(LOCK_KEY);
+  const count = Object.keys(map).length;
+  try {
+    window.localStorage.removeItem(LOCK_KEY);
+  } catch {
+    // ignore
+  }
+  return count;
+}
+
+export function deleteLocalIntegrity(submissionId, rollNumber, testId) {
+  const map = readMap(INTEGRITY_KEY);
+  let removed = false;
+  if (submissionId && map[submissionId]) {
+    delete map[submissionId];
+    removed = true;
+  }
+  if (rollNumber && testId) {
+    const key = `${String(rollNumber).toLowerCase()}::${testId}`;
+    if (map[key]) {
+      delete map[key];
+      removed = true;
+    }
+  }
+  if (removed) writeMap(INTEGRITY_KEY, map);
+  return removed;
+}
+
+export function clearAllLocalIntegrity() {
+  const map = readMap(INTEGRITY_KEY);
+  const count = Object.keys(map).length;
+  try {
+    window.localStorage.removeItem(INTEGRITY_KEY);
+  } catch {
+    // ignore
+  }
+  return count;
+}
+
 /* --- Verified Contact Email Local Map (same-browser fallback for Code.gs v1.2.0) --- */
 export function saveUserContactEmail(role, identifier, email, displayName = '') {
   if (!identifier || !email) return;

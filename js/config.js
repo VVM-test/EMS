@@ -1,8 +1,10 @@
 /**
- * Centralized public configuration for VVM Enterprise LMS.
+ * Centralized public configuration & live Super Admin Portal Settings override layer.
  * Zero secrets live in the frontend. GitHub PATs, Discord webhooks, and
  * credentials reside strictly in Google Apps Script Script Properties.
  */
+const SETTINGS_KEY = 'vvm_lms_portal_settings_v1';
+
 export const CONFIG = Object.freeze({
   APP_NAME: 'VVM Enterprise LMS',
   INSTITUTION_NAME: 'Velammal Vidyalaya Mangadu',
@@ -25,6 +27,7 @@ export const CONFIG = Object.freeze({
   TIMEZONE: 'Asia/Kolkata',
   IMPORT_CHUNK_SIZE: 30,
   MAX_SNEAK_OUTS: 3,
+  MAX_LINKED_EMAILS: 6,
 
   DEVELOPED_BY: 'Indian Software Development Association',
 
@@ -37,3 +40,118 @@ export const CONFIG = Object.freeze({
     FALLBACK_HTTPS_2: 'https://ipapi.co/json/',
   }),
 });
+
+export const DEFAULT_PORTAL_SETTINGS = Object.freeze({
+  appName: CONFIG.APP_NAME,
+  institutionName: CONFIG.INSTITUTION_NAME,
+  institutionShort: CONFIG.INSTITUTION_SHORT,
+  subtitle: CONFIG.SUBTITLE,
+  heroTitle: 'A focused space for school examinations.',
+  heroLead:
+    'Sign in to take scheduled English assessments, track your scores, and stay updated with your teachers.',
+  developedBy: CONFIG.DEVELOPED_BY,
+  maxSneakOuts: CONFIG.MAX_SNEAK_OUTS,
+  maxLinkedEmails: CONFIG.MAX_LINKED_EMAILS,
+  enforceOsGate: CONFIG.ENFORCE_OS_GATE,
+  requireGoogleGate: true,
+  allowCookieLogin: true,
+  shortcutBlocker: true,
+  devtoolsHeuristic: true,
+  strictNoAnswers: true,
+  defaultStrategyNote: '',
+});
+
+function sanitizePortalSettings(raw) {
+  const saved = raw && typeof raw === 'object' ? raw : {};
+  return {
+    appName: String(saved.appName || DEFAULT_PORTAL_SETTINGS.appName).trim() || DEFAULT_PORTAL_SETTINGS.appName,
+    institutionName:
+      String(saved.institutionName || DEFAULT_PORTAL_SETTINGS.institutionName).trim() ||
+      DEFAULT_PORTAL_SETTINGS.institutionName,
+    institutionShort:
+      String(saved.institutionShort || DEFAULT_PORTAL_SETTINGS.institutionShort).trim() ||
+      DEFAULT_PORTAL_SETTINGS.institutionShort,
+    subtitle:
+      String(saved.subtitle || DEFAULT_PORTAL_SETTINGS.subtitle).trim() || DEFAULT_PORTAL_SETTINGS.subtitle,
+    heroTitle:
+      String(saved.heroTitle || DEFAULT_PORTAL_SETTINGS.heroTitle).trim() || DEFAULT_PORTAL_SETTINGS.heroTitle,
+    heroLead:
+      String(saved.heroLead || DEFAULT_PORTAL_SETTINGS.heroLead).trim() || DEFAULT_PORTAL_SETTINGS.heroLead,
+    developedBy:
+      String(saved.developedBy || DEFAULT_PORTAL_SETTINGS.developedBy).trim() ||
+      DEFAULT_PORTAL_SETTINGS.developedBy,
+    maxSneakOuts: Math.min(20, Math.max(1, Number(saved.maxSneakOuts) || DEFAULT_PORTAL_SETTINGS.maxSneakOuts)),
+    maxLinkedEmails: Math.min(
+      10,
+      Math.max(1, Number(saved.maxLinkedEmails) || DEFAULT_PORTAL_SETTINGS.maxLinkedEmails),
+    ),
+    enforceOsGate:
+      typeof saved.enforceOsGate === 'boolean' ? saved.enforceOsGate : DEFAULT_PORTAL_SETTINGS.enforceOsGate,
+    requireGoogleGate:
+      typeof saved.requireGoogleGate === 'boolean'
+        ? saved.requireGoogleGate
+        : DEFAULT_PORTAL_SETTINGS.requireGoogleGate,
+    allowCookieLogin:
+      typeof saved.allowCookieLogin === 'boolean'
+        ? saved.allowCookieLogin
+        : DEFAULT_PORTAL_SETTINGS.allowCookieLogin,
+    shortcutBlocker:
+      typeof saved.shortcutBlocker === 'boolean'
+        ? saved.shortcutBlocker
+        : DEFAULT_PORTAL_SETTINGS.shortcutBlocker,
+    devtoolsHeuristic:
+      typeof saved.devtoolsHeuristic === 'boolean'
+        ? saved.devtoolsHeuristic
+        : DEFAULT_PORTAL_SETTINGS.devtoolsHeuristic,
+    strictNoAnswers:
+      typeof saved.strictNoAnswers === 'boolean'
+        ? saved.strictNoAnswers
+        : DEFAULT_PORTAL_SETTINGS.strictNoAnswers,
+    defaultStrategyNote: String(saved.defaultStrategyNote || '').trim(),
+  };
+}
+
+export function getPortalSettings() {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_PORTAL_SETTINGS };
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== 'object') return { ...DEFAULT_PORTAL_SETTINGS };
+    return sanitizePortalSettings(saved);
+  } catch {
+    return { ...DEFAULT_PORTAL_SETTINGS };
+  }
+}
+
+export function savePortalSettings(patch) {
+  const merged = sanitizePortalSettings({ ...getPortalSettings(), ...(patch || {}) });
+  try {
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore quota errors
+  }
+  return merged;
+}
+
+/** Merge non-secret portalSettings received from Code.gs v1.3.0 into local cache. */
+export function applyServerPortalSettings(serverSettings) {
+  if (!serverSettings || typeof serverSettings !== 'object') return false;
+  const prev = JSON.stringify(getPortalSettings());
+  const nextObj = sanitizePortalSettings({ ...DEFAULT_PORTAL_SETTINGS, ...serverSettings });
+  const next = JSON.stringify(nextObj);
+  try {
+    window.localStorage.setItem(SETTINGS_KEY, next);
+  } catch {
+    // ignore quota errors
+  }
+  return prev !== next;
+}
+
+export function resetPortalSettings() {
+  try {
+    window.localStorage.removeItem(SETTINGS_KEY);
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_PORTAL_SETTINGS };
+}

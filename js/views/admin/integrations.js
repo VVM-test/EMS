@@ -3,7 +3,7 @@ import { ICONS } from '../../icons.js';
 import { bannerHtml, loadingRowsHtml, pageHeaderHtml } from '../../ui.js';
 import { esc } from '../../utils.js';
 
-export function mountIntegrations(container, { token, isSuperAdmin }) {
+export function mountIntegrations(container, { token, isSuperAdmin, navigate }) {
   const s = { status: null, settings: null, loading: true, busy: null, error: null, notice: null };
 
   async function load(deep = false) {
@@ -26,7 +26,10 @@ export function mountIntegrations(container, { token, isSuperAdmin }) {
     const header = pageHeaderHtml({
       title: 'Integrations & System',
       description: 'Verify GitHub, Discord, Drive, and Sheets health. Secrets stay exclusively in Apps Script Properties.',
-      actionsHtml: `<button type="button" class="btn btn-secondary btn-xs" id="int-deep">${ICONS.refresh(s.loading ? 'icon-sm spin' : 'icon-sm')} Deep Check</button>`,
+      actionsHtml: `
+        <button type="button" class="btn btn-secondary btn-xs" id="int-portal-controls">${ICONS.shieldCheck('icon-sm')} Portal Controls</button>
+        <button type="button" class="btn btn-secondary btn-xs" id="int-deep">${ICONS.refresh(s.loading ? 'icon-sm spin' : 'icon-sm')} Deep Check</button>
+      `,
     });
 
     let body = '';
@@ -98,6 +101,7 @@ export function mountIntegrations(container, { token, isSuperAdmin }) {
     }
 
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${body}</div>`;
+    container.querySelector('#int-portal-controls')?.addEventListener('click', () => navigate?.('portal-controls'));
     container.querySelector('#int-deep')?.addEventListener('click', () => void load(true));
     container.querySelector('#btn-test-gh')?.addEventListener('click', async () => {
       s.busy = 'gh'; s.error = null; s.notice = null; paint();

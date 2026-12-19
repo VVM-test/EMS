@@ -76,6 +76,8 @@ export function mountTests(container, { token, navigate }) {
               ${s.locked ? `<p class="text-xs st-warn mt-1">Attached to an active schedule — content is locked until closed or cancelled.</p>` : ''}
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button type="button" class="btn btn-secondary btn-xs" id="t-exp-q" ${!s.questionsText.trim() ? 'disabled' : ''}>${ICONS.download('icon-sm')} Export Q</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="t-exp-a" ${!s.answersText.trim() ? 'disabled' : ''}>${ICONS.download('icon-sm')} Export A</button>
               <button type="button" class="btn btn-secondary btn-xs" id="t-preview" ${s.busy ? 'disabled' : ''}>${ICONS.eye('icon-sm')} Preview</button>
               <button type="button" class="btn btn-secondary btn-xs" id="t-save" ${s.busy ? 'disabled' : ''}>${ICONS.save('icon-sm')} ${s.busy === 'save' ? 'Saving…' : 'Save Draft'}</button>
               <button type="button" class="btn btn-primary btn-xs" id="t-validate" ${s.busy ? 'disabled' : ''}>${ICONS.checkCircle('icon-sm')} ${s.busy === 'validate' ? 'Validating…' : 'Validate'}</button>
@@ -175,6 +177,7 @@ export function mountTests(container, { token, navigate }) {
                     <td class="text-right" style="white-space:nowrap;">
                       <div class="inline-flex items-center gap-3">
                         <button type="button" class="btn-link" data-edit="${esc(t.testId)}">Edit</button>
+                        <button type="button" class="btn-link muted" data-clone="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>Clone</button>
                         ${t.status === 'DRAFT' ? `<button type="button" class="btn-link ok" data-val="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>${s.busy === `val-${t.testId}` ? 'Validating…' : 'Validate'}</button>` : ''}
                         ${t.status === 'VALIDATED' && navigate ? `<button type="button" class="btn-link" data-sch="${esc(t.testId)}">Schedule</button>` : ''}
                         ${t.status === 'VALIDATED' ? `<button type="button" class="btn-link ok" data-pub="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>${s.busy === `pub-${t.testId}` ? 'Publishing…' : 'Publish'}</button>` : ''}
@@ -224,6 +227,21 @@ export function mountTests(container, { token, navigate }) {
     container.querySelectorAll('[data-ed-tab]').forEach((btn) => {
       btn.addEventListener('click', () => { s.editorTab = btn.dataset.edTab; paint(); });
     });
+
+    const downloadTxt = (filename, content) => {
+      const blob = new Blob([String(content || '')], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    };
+    const slug = (s.title || s.editingId || 'test').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'test';
+    container.querySelector('#t-exp-q')?.addEventListener('click', () => downloadTxt(`${slug}-questions.txt`, s.questionsText));
+    container.querySelector('#t-exp-a')?.addEventListener('click', () => downloadTxt(`${slug}-answers.txt`, s.answersText));
 
     container.querySelector('#t-q-text')?.addEventListener('input', (e) => { s.questionsText = e.target.value; s.dirty = true; s.validation = null; });
     container.querySelector('#t-a-text')?.addEventListener('input', (e) => { s.answersText = e.target.value; s.dirty = true; s.validation = null; });
@@ -354,6 +372,32 @@ export function mountTests(container, { token, navigate }) {
           s.editorOpen = true;
         } catch (err) {
           s.error = err instanceof Error ? err.message : 'Could not load test draft.';
+        } finally {
+          s.busy = null; paint();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-clone]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        s.busy = `clone-${btn.dataset.clone}`; s.error = null; s.notice = null; paint();
+        try {
+          const res = await gasCall('admin/tests', { op: 'get', testId: btn.dataset.clone }, { token });
+          s.editingId = null;
+          s.editingStatus = null;
+          s.expectedVersion = undefined;
+          s.title = `${res.data.title || btn.dataset.clone} (Copy)`;
+          s.instructions = res.data.instructions || '';
+          s.questionsText = res.data.questionsText || '';
+          s.answersText = res.data.answersText || '';
+          s.locked = false;
+          s.dirty = true;
+          s.validation = null;
+          s.editorTab = 'meta';
+          s.editorOpen = true;
+          s.notice = `Cloned "${res.data.title || btn.dataset.clone}" into a new editable draft. Click Save Draft or Validate to create it.`;
+        } catch (err) {
+          s.error = err instanceof Error ? err.message : 'Could not clone test.';
         } finally {
           s.busy = null; paint();
         }

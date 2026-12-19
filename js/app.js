@@ -1,3 +1,4 @@
+import { applyServerPortalSettings, getPortalSettings } from './config.js';
 import { initTheme } from './extras.js';
 import { gasCall, gasPing, GasApiError, setAuthExpiredHandler } from './gas-client.js';
 import { clearSession, loadSession, saveSession } from './storage.js';
@@ -13,6 +14,7 @@ let session = loadSession();
 let authNotice = null;
 let unmountCurrent = null;
 let loginViewHandle = null;
+let pendingAuth = null; // transient in-memory only for Step 1 -> Step 2 cookie encryption
 
 let backend = {
   checked: false,
@@ -20,19 +22,26 @@ let backend = {
   configured: null,
   version: null,
   timezone: null,
+  capabilities: [],
   latencyMs: null,
   error: null,
 };
 
 async function refreshBackend() {
+  let settingsChanged = false;
   try {
     const res = await gasPing();
+    const caps = Array.isArray(res.data.capabilities) ? res.data.capabilities : [];
+    if (res.data.portalSettings && typeof res.data.portalSettings === 'object') {
+      settingsChanged = applyServerPortalSettings(res.data.portalSettings);
+    }
     backend = {
       checked: true,
       reachable: true,
       configured: typeof res.data.configured === 'boolean' ? res.data.configured : true,
       version: res.data.version,
       timezone: res.data.timezone,
+      capabilities: caps,
       latencyMs: res.latencyMs,
       error: null,
     };
@@ -43,11 +52,16 @@ async function refreshBackend() {
       configured: null,
       version: null,
       timezone: null,
+      capabilities: [],
       latencyMs: null,
-      error: err instanceof Error ? err.message : 'Unable to reach backend.',
+      error: err instanceof Error ? err.message : 'Unable to reach service.',
     };
   }
-  if (loginViewHandle) loginViewHandle.updateStatus();
+  if (settingsChanged && !session && loginViewHandle?.repaint) {
+    loginViewHandle.repaint();
+  } else if (loginViewHandle) {
+    loginViewHandle.updateStatus();
+  }
 }
 
 function setSession(next) {
@@ -62,6 +76,7 @@ async function logout() {
   const current = session;
   clearSession();
   session = null;
+  pendingAuth = null;
   authNotice = null;
   closeModal();
   render();
@@ -77,6 +92,7 @@ async function logout() {
 setAuthExpiredHandler((err) => {
   clearSession();
   session = null;
+  pendingAuth = null;
   authNotice = err.message || 'Your session expired. Please sign in again.';
   closeModal();
   render();
@@ -85,9 +101,14 @@ setAuthExpiredHandler((err) => {
 const ctx = {
   get session() { return session; },
   getBackend: () => backend,
+  getCapabilities: () => backend.capabilities || [],
+  hasCapability: (name) => Array.isArray(backend.capabilities) && backend.capabilities.includes(name),
   refreshBackend,
   getAuthNotice: () => authNotice,
   clearAuthNotice: () => { authNotice = null; },
+  getPendingAuth: () => pendingAuth,
+  setPendingAuth: (val) => { pendingAuth = val || null; },
+  clearPendingAuth: () => { pendingAuth = null; },
   setSession,
   logout,
 };
@@ -103,7 +124,7 @@ function render() {
     loginViewHandle = renderLoginView(root, ctx);
     return;
   }
-  if (!session.googleEmail) {
+  if (!session.googleEmail && getPortalSettings().requireGoogleGate) {
     renderGoogleGateView(root, ctx);
     return;
   }

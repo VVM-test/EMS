@@ -3,7 +3,7 @@ import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml } from '../../ui.js';
 import { esc, statusClass, toIstDatetimeLocal } from '../../utils.js';
 
-export function mountSchedules(container, { token }) {
+export function mountSchedules(container, { token, isSuperAdmin }) {
   const s = { schedules: [], allTests: [], validatedTests: [], draftTests: [], draftCount: 0, view: 'upcoming', loading: true, busy: null, error: null, notice: null };
 
   async function load() {
@@ -197,7 +197,7 @@ export function mountSchedules(container, { token }) {
                 <td class="text-right" style="white-space:nowrap;">
                   <div class="inline-flex items-center gap-3">
                     ${['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].includes(x.status) ? `<button type="button" class="btn-link ok" data-op="publishNow" data-id="${esc(x.scheduleId)}">Publish Now</button>` : ''}
-                    ${['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].includes(x.status) ? `<button type="button" class="btn-link" data-edit="${esc(x.scheduleId)}">Edit</button>` : ''}
+                    ${['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].includes(x.status) || (isSuperAdmin && x.status === 'AVAILABLE') ? `<button type="button" class="btn-link" data-edit="${esc(x.scheduleId)}">Edit</button>` : ''}
                     ${['SCHEDULED', 'PUBLISHED', 'AVAILABLE'].includes(x.status) ? `<button type="button" class="btn-link muted" data-toggle="${esc(x.scheduleId)}" data-en="${!x.enabled}">${x.enabled ? 'Disable' : 'Enable'}</button>` : ''}
                     ${x.status === 'AVAILABLE' ? `<button type="button" class="btn-link warn" data-op="closeNow" data-id="${esc(x.scheduleId)}">Close Now</button>` : ''}
                     ${['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].includes(x.status) ? `<button type="button" class="btn-link err" data-op="cancel" data-id="${esc(x.scheduleId)}">Cancel</button>` : ''}

@@ -1,3 +1,4 @@
+import { getUserContactEmail, saveUserContactEmail } from '../../extras.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, loadingRowsHtml, openModal, pageHeaderHtml } from '../../ui.js';
@@ -45,6 +46,47 @@ export function mountAccounts(container, { token, currentAdminId }) {
             close();
             paint();
           }
+        });
+      },
+    });
+  }
+
+  function openEdit(a) {
+    const saved = getUserContactEmail(a.role, a.username) || getUserContactEmail('ADMIN', a.username) || getUserContactEmail('SUPER_ADMIN', a.username);
+    const currentEmail = a.contactEmail || saved?.email || '';
+    openModal({
+      title: `Edit Admin: ${a.username}`,
+      description: 'Update administrator display name and contact email record.',
+      bodyHtml: `
+        <form id="edit-acc-form" class="stack-sm">
+          <div><label class="field-label">Username</label><input class="input mono" value="${esc(a.username)}" disabled /></div>
+          <div><label class="field-label">Display Name</label><input class="input" name="displayName" value="${esc(a.displayName || '')}" required /></div>
+          <div><label class="field-label">Contact Email</label><input class="input mono" type="email" name="contactEmail" value="${esc(currentEmail)}" placeholder="admin@school.org" /></div>
+          <div class="modal-foot"><button type="button" class="btn btn-secondary" data-cancel>Cancel</button><button type="submit" class="btn btn-primary">Save Changes</button></div>
+        </form>
+      `,
+      onMount(mRoot, close) {
+        mRoot.querySelector('[data-cancel]')?.addEventListener('click', close);
+        mRoot.querySelector('#edit-acc-form')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const displayName = String(fd.get('displayName') || '').trim();
+          const email = String(fd.get('contactEmail') || '').trim().toLowerCase();
+          if (email) saveUserContactEmail(a.role, a.username, email, displayName);
+          try {
+            await gasCall('admin/accounts', { op: 'update', adminId: a.adminId, displayName, contactEmail: email }, { token });
+            s.notice = `Updated ${a.username}.`;
+          } catch (err) {
+            if (err?.code === 'BAD_OP') {
+              s.notice = email
+                ? `Saved contact email for ${a.username} on this browser. Deploy Code.gs v1.3.0 to sync display name and email globally.`
+                : `Note: Code.gs v1.2.0 requires v1.3.0 for editing administrator display names.`;
+            } else {
+              s.error = err instanceof Error ? err.message : 'Update failed.';
+            }
+          }
+          close();
+          void load();
         });
       },
     });
@@ -108,13 +150,19 @@ export function mountAccounts(container, { token, currentAdminId }) {
             ${s.accounts
               .map((a) => {
                 const isSelf = a.adminId === currentAdminId;
+                const saved = getUserContactEmail(a.role, a.username) || getUserContactEmail('ADMIN', a.username) || getUserContactEmail('SUPER_ADMIN', a.username);
+                const emailLabel = a.contactEmail ? a.contactEmail : saved?.email ? `${saved.email}*` : '';
                 return `<tr>
-                  <td><div class="fw-500">${esc(a.displayName)} ${isSelf ? '(You)' : ''}</div><div class="mono text-xs text-muted">${esc(a.username)}</div></td>
+                  <td>
+                    <div class="fw-500">${esc(a.displayName)} ${isSelf ? '(You)' : ''}</div>
+                    <div class="mono text-xs text-muted">${esc(a.username)}${emailLabel ? ` · ${esc(emailLabel)}` : ''}</div>
+                  </td>
                   <td class="mono text-xs fw-600">${esc(a.role)}</td>
                   <td class="text-xs fw-600 ${a.active ? 'st-ok' : 'st-neutral'}">${a.active ? 'ACTIVE' : 'INACTIVE'}</td>
                   <td class="text-xs text-muted tabular" style="white-space:nowrap;">${esc(formatIstDateTime(a.lastLoginAt))}</td>
                   <td class="text-right" style="white-space:nowrap;">
                     <div class="inline-flex items-center gap-3">
+                      <button type="button" class="btn-link" data-edit-acc="${esc(a.adminId)}">Edit</button>
                       <button type="button" class="btn-link" data-rst="${esc(a.adminId)}">Reset PW</button>
                       <button type="button" class="btn-link warn" data-rev="${esc(a.adminId)}" ${s.busy === a.adminId ? 'disabled' : ''}>Revoke</button>
                       ${
@@ -134,6 +182,7 @@ export function mountAccounts(container, { token, currentAdminId }) {
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${table}</div>`;
     container.querySelector('#acc-refresh')?.addEventListener('click', () => void load());
     container.querySelector('#acc-new')?.addEventListener('click', openCreate);
+    container.querySelectorAll('[data-edit-acc]').forEach((b) => b.addEventListener('click', () => openEdit(s.accounts.find((x) => x.adminId === b.dataset.editAcc))));
     container.querySelectorAll('[data-rst]').forEach((b) => b.addEventListener('click', () => openReset(s.accounts.find((x) => x.adminId === b.dataset.rst))));
     container.querySelectorAll('[data-rev]').forEach((b) => b.addEventListener('click', () => void runOp(b.dataset.rev, 'revokeSessions')));
     container.querySelectorAll('[data-role]').forEach((b) => b.addEventListener('click', () => void runOp(b.dataset.role, 'setRole', { role: b.dataset.to })));

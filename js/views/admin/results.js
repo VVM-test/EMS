@@ -1,15 +1,15 @@
-import { formatSneakLogEntry, getLocalIntegrity, getUserContactEmail } from '../../extras.js';
+import { deleteLocalIntegrity, formatSneakLogEntry, getLocalIntegrity, getUserContactEmail } from '../../extras.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml, paginationHtml } from '../../ui.js';
 import { esc, formatDurationSeconds, formatIstDateTime, statusClass } from '../../utils.js';
 
-export function mountResults(container, { token }) {
+export function mountResults(container, { token, isSuperAdmin }) {
   const s = {
     data: { items: [], total: 0, page: 1, pageSize: 25 },
     tests: [],
     q: '', testId: '', from: '', to: '', minPct: '', maxPct: '',
-    page: 1, loading: true, error: null,
+    page: 1, loading: true, error: null, notice: null,
   };
 
   async function load() {
@@ -54,11 +54,33 @@ export function mountResults(container, { token }) {
       </div>
     `;
 
+    let summaryHtml = '';
     let table = '';
     if (s.loading) table = loadingRowsHtml(6);
     else if (!s.data.items.length) {
       table = emptyStateHtml('No submissions match these filters', 'Adjust your search criteria or wait for students to submit examinations.');
     } else {
+      let withSneaks = 0;
+      let autoSub = 0;
+      let withEmail = 0;
+      s.data.items.forEach((r) => {
+        const hasServerSneak = r.sneakOuts !== null && r.sneakOuts !== undefined && r.sneakOuts !== '';
+        const local = getLocalIntegrity(r.submissionId, r.rollNumber, r.testId);
+        const usedS = hasServerSneak ? Number(r.sneakOuts) || 0 : local ? Number(local.sneakOuts) || 0 : 0;
+        if (usedS > 0) withSneaks += 1;
+        const reason = String(r.autoSubmitReason || local?.autoSubmitReason || 'MANUAL');
+        if (reason !== 'MANUAL') autoSub += 1;
+        const savedEmail = getUserContactEmail('STUDENT', r.rollNumber);
+        if (r.contactEmail || local?.contactEmail || savedEmail?.email) withEmail += 1;
+      });
+      summaryHtml = `
+        <div class="grid-4">
+          <div class="card card-pad-sm"><div class="text-xs text-muted">Shown / Total</div><div class="mono fw-700 tabular mt-1" style="font-size:18px;">${s.data.items.length} / ${s.data.total}</div></div>
+          <div class="card card-pad-sm"><div class="text-xs text-muted">With Sneak-Outs</div><div class="mono fw-700 tabular mt-1 ${withSneaks > 0 ? 'st-warn' : ''}" style="font-size:18px;">${withSneaks}</div></div>
+          <div class="card card-pad-sm"><div class="text-xs text-muted">Auto-Submitted</div><div class="mono fw-700 tabular mt-1 ${autoSub > 0 ? 'st-err' : ''}" style="font-size:18px;">${autoSub}</div></div>
+          <div class="card card-pad-sm"><div class="text-xs text-muted">With Verified Email</div><div class="mono fw-700 tabular mt-1 st-ok" style="font-size:18px;">${withEmail}</div></div>
+        </div>
+      `;
       const anyLocalFallback = s.data.items.some((r) => r.sneakOuts === null || r.sneakOuts === undefined || r.sneakOuts === '' || !r.contactEmail);
       table = `<div class="table-wrap"><div class="table-scroll"><table class="data-table">
         <thead><tr><th>Student</th><th>Test ID</th><th class="text-right">Score</th><th class="text-right">%</th><th class="text-right">Sneak-Outs</th><th>Status &amp; Verification</th><th>Submitted (IST)</th><th class="text-right">Detail</th></tr></thead>
@@ -96,8 +118,8 @@ export function mountResults(container, { token }) {
       ${anyLocalFallback ? bannerHtml('info', 'Entries marked <strong>*</strong> show contact emails, sneak-out counts, and telemetry recorded on this browser. Your deployed <code>Code.gs v1.2.0</code> does not persist these extra fields across devices.') : ''}`;
     }
 
-    container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${filters}${table}</div>`;
-    container.querySelector('#res-refresh')?.addEventListener('click', () => void load());
+    container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${filters}${summaryHtml}${table}</div>`;
+    container.querySelector('#res-refresh')?.addEventListener('click', () => { s.notice = null; void load(); });
     container.querySelector('#res-q')?.addEventListener('change', (e) => { s.q = e.target.value; s.page = 1; void load(); });
     container.querySelector('#res-test')?.addEventListener('change', (e) => { s.testId = e.target.value; s.page = 1; void load(); });
     container.querySelector('#res-from')?.addEventListener('change', (e) => { s.from = e.target.value; s.page = 1; void load(); });
@@ -171,7 +193,24 @@ export function mountResults(container, { token }) {
               ${sneakLog.length ? `<div><h3 class="text-sm fw-600">Sneak-Out Event Log (this browser)</h3><ol class="sneak-log">${sneakLog.map((t) => `<li class="mono">${esc(formatSneakLogEntry(t))}</li>`).join('')}</ol></div>` : ''}
               ${cats.length ? `<div><h3 class="text-sm fw-600">Category breakdown</h3><ul class="list-simple mt-2">${cats.map(([k, v]) => `<li><span>${esc(k)}</span><span class="mono fw-600 tabular">${v.correct}/${v.total}</span></li>`).join('')}</ul></div>` : ''}
               ${bannerHtml('info', esc(d.note))}
+              <div class="modal-foot" style="justify-content:space-between;">
+                ${
+                  isSuperAdmin && local
+                    ? `<button type="button" class="btn btn-secondary btn-xs" id="res-clear-local">Clear Local Integrity Note</button>`
+                    : `<span class="text-xs text-muted">${isSuperAdmin ? 'No local telemetry cached for this entry.' : ''}</span>`
+                }
+                <button type="button" class="btn btn-secondary btn-xs" data-res-close>Close</button>
+              </div>
             </div>`,
+            onMount(mRoot, close) {
+              mRoot.querySelector('[data-res-close]')?.addEventListener('click', close);
+              mRoot.querySelector('#res-clear-local')?.addEventListener('click', () => {
+                deleteLocalIntegrity(d.submission.submissionId, d.submission.rollNumber, d.submission.testId);
+                s.notice = `Cleared browser-local integrity note for ${d.submission.submissionId}. Google Sheets ledger remains unchanged.`;
+                close();
+                paint();
+              });
+            },
           });
         } catch (err) {
           s.error = err instanceof Error ? err.message : 'Could not load submission detail.';

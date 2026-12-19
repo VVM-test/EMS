@@ -1,5 +1,15 @@
 import { CONFIG } from '../../config.js';
-import { bindDropZone, getUserContactEmail } from '../../extras.js';
+import {
+  bulkImportEmailsCsv,
+  clearAllPasswordCookiesForStudent,
+  getLinkedEmails,
+  getMaxLinkedEmails,
+  hasPasswordCookieForEmail,
+  linkEmailToStudent,
+  listAllLinkedEmails,
+  unlinkEmailFromStudent,
+} from '../../email-links.js';
+import { bindDropZone, clearLocalAttemptLocksForRoll, getUserContactEmail } from '../../extras.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml, paginationHtml } from '../../ui.js';
@@ -131,12 +141,95 @@ export function mountStudents(container, { token }) {
     });
   }
 
+  function openEmailImportModal() {
+    const maxEmails = getMaxLinkedEmails();
+    openModal({
+      title: 'Bulk Import Linked Gmail IDs (CSV)',
+      description: `Columns: rollNumber,email (max ${maxEmails} Gmail accounts per student). Duplicates are skipped automatically.`,
+      wide: true,
+      bodyHtml: `
+        <div class="stack-sm">
+          <div class="drop-zone" id="eimp-drop-zone">
+            <span>${ICONS.upload('icon-sm')} Drag &amp; drop a <strong>.csv</strong> email mapping file here, or choose one</span>
+            <label class="btn btn-secondary btn-xs" style="cursor:pointer;">Choose CSV<input type="file" accept=".csv,.txt,text/csv,text/plain" hidden id="eimp-file" /></label>
+          </div>
+          <textarea rows="8" class="textarea textarea-code" id="eimp-text" placeholder="rollNumber,email\n10B01,student@gmail.com\n10B01,parent@gmail.com"></textarea>
+          <div id="eimp-status"></div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary" data-cancel>Close</button>
+            <button type="button" class="btn btn-primary" id="eimp-run">Import Gmail List</button>
+          </div>
+        </div>
+      `,
+      onMount(mRoot, close) {
+        const textEl = mRoot.querySelector('#eimp-text');
+        const statusEl = mRoot.querySelector('#eimp-status');
+        mRoot.querySelector('[data-cancel]')?.addEventListener('click', close);
+        bindDropZone(mRoot.querySelector('#eimp-drop-zone'), mRoot.querySelector('#eimp-file'), {
+          acceptExtensions: ['.csv', '.txt'],
+          onLoaded(text, file) {
+            textEl.value = text;
+            statusEl.innerHTML = bannerHtml('info', `Loaded <strong>${esc(file.name)}</strong>. Review and click <strong>Import Gmail List</strong>.`);
+          },
+          onError(msg) {
+            statusEl.innerHTML = bannerHtml('error', esc(msg));
+          },
+        });
+        mRoot.querySelector('#eimp-run')?.addEventListener('click', () => {
+          const results = bulkImportEmailsCsv(textEl.value, 'admin_csv');
+          if (!results.length) {
+            statusEl.innerHTML = bannerHtml('error', 'No valid rows detected. Provide rollNumber,email CSV lines.');
+            return;
+          }
+          const added = results.filter((r) => r.ok && !r.alreadyLinked).length;
+          const dupes = results.filter((r) => r.ok && r.alreadyLinked).length;
+          const failed = results.filter((r) => !r.ok).length;
+          statusEl.innerHTML = `${bannerHtml(
+            failed ? 'warning' : 'success',
+            `Linked ${added} new Gmail(s) · ${dupes} already linked · ${failed} failed.`,
+          )}<div class="mt-2 text-xs" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:10px;">${results
+            .map(
+              (r) =>
+                `<div class="${r.ok ? 'st-ok' : 'st-err'}">Row ${r.row}: ${esc(r.roll)} → ${esc(r.email)} · ${
+                  r.ok ? (r.alreadyLinked ? 'Already linked' : 'Linked') : esc(r.error)
+                }</div>`,
+            )
+            .join('')}</div>`;
+          paint();
+        });
+      },
+    });
+  }
+
+  function exportEmailsCsv() {
+    const rows = listAllLinkedEmails();
+    const lines = ['rollNumber,email,verified,addedBy,addedAt'];
+    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    rows.forEach((r) => {
+      lines.push([q(r.rollNumber), q(r.email), r.verified ? 'true' : 'false', q(r.addedBy), q(r.addedAt)].join(','));
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vvm-linked-gmails-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    s.notice = `Exported ${rows.length} linked Gmail mapping(s) as CSV.`;
+    paint();
+  }
+
   function paint() {
+    const maxEmails = getMaxLinkedEmails();
     const header = pageHeaderHtml({
       title: 'Students',
-      description: 'Create, update, deactivate, import in 30-row chunks, and inspect student attempt history.',
+      description: 'Create, update, deactivate, import rosters or Gmail lists, and inspect student attempt history.',
       actionsHtml: `
-        <button type="button" class="btn btn-secondary btn-xs" id="stu-imp">${ICONS.upload('icon-sm')} Import CSV</button>
+        <button type="button" class="btn btn-secondary btn-xs" id="stu-email-exp">${ICONS.download('icon-sm')} Export Gmails</button>
+        <button type="button" class="btn btn-secondary btn-xs" id="stu-email-imp">${ICONS.upload('icon-sm')} Import Gmails CSV</button>
+        <button type="button" class="btn btn-secondary btn-xs" id="stu-imp">${ICONS.upload('icon-sm')} Import Students</button>
         <button type="button" class="btn btn-primary btn-xs" id="stu-add">${ICONS.plus('icon-sm')} Add Student</button>
       `,
     });
@@ -168,22 +261,27 @@ export function mountStudents(container, { token }) {
       table = emptyStateHtml('No students found', 'Add students individually or import them from a CSV file (rollNumber,name,password).');
     } else {
       table = `<div class="table-wrap"><div class="table-scroll"><table class="data-table">
-        <thead><tr><th>Roll Number</th><th>Name</th><th>Status</th><th>Last Login (IST)</th><th class="text-right">Actions</th></tr></thead>
+        <thead><tr><th>Roll Number</th><th>Name &amp; Linked Gmails</th><th>Status</th><th>Last Login (IST)</th><th class="text-right">Actions</th></tr></thead>
         <tbody>
           ${s.data.items
             .map((st) => {
+              const linked = getLinkedEmails(st.rollNumber);
               const saved = getUserContactEmail('STUDENT', st.rollNumber);
-              const email = st.contactEmail || saved?.email || '';
+              const primaryEmail = st.contactEmail || linked[0]?.email || saved?.email || '';
               return `<tr>
                 <td class="mono text-xs fw-600">${esc(st.rollNumber)}</td>
                 <td>
-                  <div>${esc(st.name)}</div>
-                  ${email ? `<div class="text-xs text-muted mono truncate" style="max-width:220px;" title="${esc(email)}">${esc(email)}${!st.contactEmail ? '*' : ''}</div>` : ''}
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span>${esc(st.name)}</span>
+                    <span class="email-count-badge ${linked.length >= maxEmails ? 'full' : ''}" title="${linked.length} of ${maxEmails} Gmail accounts linked">${linked.length}/${maxEmails} Gmail</span>
+                  </div>
+                  ${primaryEmail ? `<div class="text-xs text-muted mono truncate" style="max-width:260px;" title="${esc(linked.map((e) => e.email).join(', ') || primaryEmail)}">${esc(primaryEmail)}${linked.length > 1 ? ` +${linked.length - 1} more` : ''}${!st.contactEmail ? '*' : ''}</div>` : ''}
                 </td>
                 <td class="text-xs fw-600 ${st.active ? 'st-ok' : 'st-neutral'}">${st.active ? 'ACTIVE' : 'INACTIVE'}</td>
                 <td class="text-xs text-muted tabular" style="white-space:nowrap;">${esc(formatIstDateTime(st.lastLoginAt))}</td>
                 <td class="text-right" style="white-space:nowrap;">
                   <div class="inline-flex items-center gap-3">
+                    <button type="button" class="btn-link" data-emails="${esc(st.studentId)}">Emails</button>
                     <button type="button" class="btn-link" data-hist="${esc(st.studentId)}">History</button>
                     <button type="button" class="btn-link muted" data-edit="${esc(st.studentId)}">Edit</button>
                     <button type="button" class="btn-link warn" data-reset="${esc(st.studentId)}" ${s.busy === st.studentId ? 'disabled' : ''}>Reset PW</button>
@@ -194,11 +292,14 @@ export function mountStudents(container, { token }) {
             })
             .join('')}
         </tbody>
-      </table></div>${paginationHtml(s.data.page, s.data.pageSize, s.data.total)}</div>`;
+      </table></div>${paginationHtml(s.data.page, s.data.pageSize, s.data.total)}</div>
+      ${bannerHtml('info', `Each student can link up to <strong>${maxEmails} Gmail accounts</strong> for Sign in with Google. Entries marked <strong>*</strong> are stored in this browser (under <code>Code.gs v1.2.0</code>).`)}`;
     }
 
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${toolbar}${table}</div>`;
 
+    container.querySelector('#stu-email-exp')?.addEventListener('click', exportEmailsCsv);
+    container.querySelector('#stu-email-imp')?.addEventListener('click', openEmailImportModal);
     container.querySelector('#stu-imp')?.addEventListener('click', openImportModal);
     container.querySelector('#stu-add')?.addEventListener('click', () => openStudentForm(null));
     container.querySelector('#stu-refresh')?.addEventListener('click', () => void load());
@@ -241,18 +342,132 @@ export function mountStudents(container, { token }) {
       });
     });
 
+    async function openManageEmailsModal(st) {
+      const renderInner = async (mRoot, close, msg = null) => {
+        const list = getLinkedEmails(st.rollNumber);
+        const cookieFlags = await Promise.all(list.map((e) => hasPasswordCookieForEmail(e.email)));
+        const full = list.length >= maxEmails;
+        const rowsHtml = list.length
+          ? `<ul class="linked-email-list">${list
+              .map(
+                (entry, idx) => `<li class="linked-email-row">
+                  <div class="flex-1 min-w-0">
+                    <div class="mono text-xs fw-600 truncate">${esc(entry.email)}</div>
+                    <div class="text-xs text-muted mt-1">
+                      ${entry.verified ? '<span class="st-ok fw-500">Google Verified</span>' : 'Pre-linked by Admin'}
+                      ${cookieFlags[idx] ? ' · <span class="fw-500">Cookie Saved</span>' : ''}
+                    </div>
+                  </div>
+                  <button type="button" class="btn-link err text-xs" data-rm-email="${esc(entry.email)}">Remove</button>
+                </li>`,
+              )
+              .join('')}</ul>`
+          : `<p class="text-xs text-muted" style="padding:10px 0;">No Gmail accounts linked yet. Add up to ${maxEmails} Gmail IDs below.</p>`;
+
+        const body = mRoot.querySelector('#manage-emails-body');
+        if (!body) return;
+        body.innerHTML = `
+          <div class="stack-sm">
+            ${msg ? bannerHtml(msg.type, esc(msg.text)) : ''}
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-muted">Linked Gmail Accounts</span>
+              <span class="email-count-badge ${full ? 'full' : ''}">${list.length} / ${maxEmails} used</span>
+            </div>
+            ${rowsHtml}
+            <form id="add-email-form" class="flex gap-2 mt-2">
+              <input class="input input-sm flex-1" type="email" name="email" placeholder="student@gmail.com" required ${full ? 'disabled' : ''} />
+              <button type="submit" class="btn btn-primary btn-xs" ${full ? 'disabled' : ''}>${ICONS.plus('icon-sm')} Add</button>
+            </form>
+            ${full ? `<p class="text-xs st-warn">Maximum of ${maxEmails} Gmail accounts reached. Remove one before adding another.</p>` : ''}
+            <div class="modal-foot flex-wrap" style="justify-content:space-between;">
+              <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-clear-stu-cookies" ${!cookieFlags.some(Boolean) ? 'disabled' : ''}>Clear Cookies</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-unlock-stu-locks">Unlock Local Locks</button>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs" data-close-emails>Done</button>
+            </div>
+          </div>
+        `;
+        body.querySelector('[data-close-emails]')?.addEventListener('click', () => {
+          close();
+          paint();
+        });
+        body.querySelector('#btn-clear-stu-cookies')?.addEventListener('click', async () => {
+          await clearAllPasswordCookiesForStudent(st.rollNumber);
+          await renderInner(mRoot, close, { type: 'success', text: `Cleared saved login cookies for ${st.rollNumber} on this device.` });
+        });
+        body.querySelector('#btn-unlock-stu-locks')?.addEventListener('click', async () => {
+          const count = clearLocalAttemptLocksForRoll(st.rollNumber);
+          await renderInner(mRoot, close, {
+            type: 'info',
+            text: count ? `Cleared ${count} local attempt lock(s) for ${st.rollNumber} on this browser.` : `No local attempt locks found for ${st.rollNumber} on this browser.`,
+          });
+        });
+        body.querySelectorAll('[data-rm-email]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            await unlinkEmailFromStudent(st.rollNumber, btn.dataset.rmEmail);
+            paint();
+            await renderInner(mRoot, close, { type: 'info', text: `Removed ${btn.dataset.rmEmail}.` });
+          });
+        });
+        body.querySelector('#add-email-form')?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const emailVal = String(new FormData(ev.target).get('email') || '').trim();
+          const res = linkEmailToStudent(st.rollNumber, emailVal, { addedBy: 'admin', verified: false });
+          if (!res.ok) {
+            await renderInner(mRoot, close, { type: 'error', text: res.error });
+            return;
+          }
+          paint();
+          await renderInner(mRoot, close, {
+            type: 'success',
+            text: res.alreadyLinked ? `${emailVal} is already linked.` : `Added ${emailVal} for Roll ${st.rollNumber}.`,
+          });
+        });
+      };
+
+      openModal({
+        title: `Linked Gmails — ${st.name} (${st.rollNumber})`,
+        description: `Manage up to ${maxEmails} Gmail accounts allowed to sign in for this student.`,
+        bodyHtml: `<div id="manage-emails-body"><p class="text-xs text-muted">Loading…</p></div>`,
+        onMount(mRoot, close) {
+          void renderInner(mRoot, close);
+        },
+      });
+    }
+
+    container.querySelectorAll('[data-emails]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const st = s.data.items.find((x) => x.studentId === b.dataset.emails);
+        if (st) void openManageEmailsModal(st);
+      });
+    });
+
     container.querySelectorAll('[data-hist]').forEach((b) => {
       b.addEventListener('click', async () => {
         try {
           const res = await gasCall('admin/students', { op: 'history', studentId: b.dataset.hist }, { token });
           const h = res.data;
+          const linked = getLinkedEmails(h.student.rollNumber);
           const savedEmail = getUserContactEmail('STUDENT', h.student.rollNumber);
-          const contactEmail = h.student.contactEmail || savedEmail?.email || '';
+          const fallbackEmail = h.student.contactEmail || savedEmail?.email || '';
           openModal({
             title: `${h.student.name} (${h.student.rollNumber})`,
             wide: true,
             bodyHtml: `<div class="stack-sm">
-              ${contactEmail ? `<div class="summary-box text-xs"><div class="text-muted">Verified Google Contact Email${!h.student.contactEmail ? ' (this browser)' : ''}</div><div class="mono fw-600 mt-1">${esc(contactEmail)}</div></div>` : ''}
+              ${
+                linked.length || fallbackEmail
+                  ? `<div class="summary-box text-xs">
+                      <div class="flex items-center justify-between">
+                        <span class="text-muted">Linked Gmail Accounts${!h.student.contactEmail ? ' (this browser)' : ''}</span>
+                        <span class="mono fw-600">${linked.length || 1}/${maxEmails}</span>
+                      </div>
+                      <div class="mono mt-2" style="line-height:1.6;">
+                        ${(linked.length ? linked.map((e) => esc(e.email)) : [esc(fallbackEmail)]).join('<br />')}
+                      </div>
+                    </div>`
+                  : ''
+              }
               <div>
                 <h3 class="text-sm fw-600">Eligibility</h3>
                 ${h.eligibility.length ? `<ul class="list-simple mt-2">${h.eligibility.map((e) => `<li><span class="fw-500">${esc(e.testTitle)}</span><span class="${statusClass(e.attemptStatus)}">${e.eligible ? 'Eligible' : 'Ineligible'} · ${esc(e.attemptStatus)}</span></li>`).join('')}</ul>` : '<p class="text-xs text-muted mt-1">No active or upcoming schedules.</p>'}
@@ -261,7 +476,22 @@ export function mountStudents(container, { token }) {
                 <h3 class="text-sm fw-600">Results (${h.results.length})</h3>
                 ${h.results.length ? `<ul class="list-simple mt-2">${h.results.map((r) => `<li><span>${esc(r.testId)} · ${esc(formatIstDateTime(r.submittedAt))}</span><span class="mono fw-600 tabular">${r.score}/${r.totalMarks} (${r.percentage}%)</span></li>`).join('')}</ul>` : '<p class="text-xs text-muted mt-1">No recorded results.</p>'}
               </div>
+              <div class="modal-foot" style="justify-content:space-between;">
+                <button type="button" class="btn btn-secondary btn-xs" id="hist-unlock-locks">Unlock Local Attempt Locks</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-hist-close>Close</button>
+              </div>
             </div>`,
+            onMount(mRoot, close) {
+              mRoot.querySelector('[data-hist-close]')?.addEventListener('click', close);
+              mRoot.querySelector('#hist-unlock-locks')?.addEventListener('click', () => {
+                const count = clearLocalAttemptLocksForRoll(h.student.rollNumber);
+                s.notice = count
+                  ? `Cleared ${count} local attempt lock(s) for ${h.student.rollNumber} on this browser.`
+                  : `No local attempt locks found for ${h.student.rollNumber} on this browser.`;
+                close();
+                paint();
+              });
+            },
           });
         } catch (err) {
           s.error = err instanceof Error ? err.message : 'Could not load history.';

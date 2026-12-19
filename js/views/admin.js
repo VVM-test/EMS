@@ -1,4 +1,4 @@
-import { CONFIG } from '../config.js';
+import { CONFIG, getPortalSettings } from '../config.js';
 import { getTheme, toggleTheme } from '../extras.js';
 import { ICONS } from '../icons.js';
 import { esc } from '../utils.js';
@@ -9,6 +9,7 @@ import { mountBackups } from './admin/backups.js';
 import { mountExports } from './admin/exports.js';
 import { mountIntegrations } from './admin/integrations.js';
 import { mountOverview } from './admin/overview.js';
+import { mountPortalControls } from './admin/portal-controls.js';
 import { mountPublishing } from './admin/publishing.js';
 import { mountResults } from './admin/results.js';
 import { mountSchedules } from './admin/schedules.js';
@@ -37,6 +38,7 @@ const NAV_GROUPS = [
   {
     title: 'Administration',
     items: [
+      { id: 'portal-controls', label: 'Portal Controls', icon: 'shieldCheck' },
       { id: 'integrations', label: 'Integrations', icon: 'settings' },
       { id: 'audit-logs', label: 'Audit Logs', icon: 'scroll' },
       { id: 'backups', label: 'Backups', icon: 'database', superOnly: true },
@@ -56,9 +58,10 @@ export function renderAdminPortal(root, ctx) {
   const allItems = NAV_GROUPS.flatMap((g) => g.items);
 
   function navHtml() {
+    const ps = getPortalSettings();
     return `
       <div class="sidebar-head">
-        <span class="brand">${esc(CONFIG.APP_NAME)}</span>
+        <span class="brand">${esc(ps.appName || CONFIG.APP_NAME)}</span>
         <button type="button" class="mobile-menu-btn" data-close-drawer aria-label="Close navigation">${ICONS.x()}</button>
       </div>
       <nav class="sidebar-nav" aria-label="Admin navigation">
@@ -85,7 +88,13 @@ export function renderAdminPortal(root, ctx) {
   }
 
   function mountModule(container) {
-    const props = { token, isSuperAdmin, currentAdminId: admin.adminId, navigate };
+    const props = {
+      token,
+      isSuperAdmin,
+      currentAdminId: admin.adminId,
+      navigate,
+      onSettingsChanged: () => paint(),
+    };
     switch (section) {
       case 'overview': mountOverview(container, props); break;
       case 'tests': mountTests(container, props); break;
@@ -95,6 +104,7 @@ export function renderAdminPortal(root, ctx) {
       case 'results': mountResults(container, props); break;
       case 'analytics': mountAnalytics(container, props); break;
       case 'exports': mountExports(container, props); break;
+      case 'portal-controls': mountPortalControls(container, props); break;
       case 'integrations': mountIntegrations(container, props); break;
       case 'audit-logs': mountAuditLogs(container, props); break;
       case 'backups':
@@ -134,7 +144,7 @@ export function renderAdminPortal(root, ctx) {
               <button type="button" class="icon-btn" id="adm-theme-btn" aria-label="Toggle color theme" title="Toggle light/dark theme">
                 ${getTheme() === 'dark' ? ICONS.sun('icon-sm') : ICONS.moon('icon-sm')}
               </button>
-              <span class="text-xs text-muted hide-mobile">${isSuperAdmin ? 'Super Admin' : 'Admin'} · ${esc(CONFIG.INSTITUTION_SHORT)}</span>
+              <span class="text-xs text-muted hide-mobile">${isSuperAdmin ? 'Super Admin' : 'Admin'} · ${esc(getPortalSettings().institutionShort || CONFIG.INSTITUTION_SHORT)}</span>
             </div>
           </header>
           <main class="admin-content" id="admin-module-root"></main>

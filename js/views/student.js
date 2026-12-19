@@ -1,4 +1,13 @@
-import { CONFIG } from '../config.js';
+import { getPortalSettings } from '../config.js';
+import {
+  clearAllPasswordCookiesForStudent,
+  getLinkedEmails,
+  getMaxLinkedEmails,
+  hasPasswordCookieForEmail,
+  linkEmailToStudent,
+  savePasswordCookieForEmail,
+  unlinkEmailFromStudent,
+} from '../email-links.js';
 import {
   SneakOutTracker,
   collectDeviceDiagnostics,
@@ -27,6 +36,7 @@ import {
   toggleTheme,
 } from '../extras.js';
 import { gasCall, getServerNowMs } from '../gas-client.js';
+import { describeGoogleAuthError, signInWithGoogleEmail } from '../google-auth.js';
 import { ICONS } from '../icons.js';
 import { fetchAndVerifyExamBundle, gradeExamInMemory } from '../parser.js';
 import { clearAttemptDraft, loadAttemptDraft, saveAttemptDraft } from '../storage.js';
@@ -40,7 +50,8 @@ import {
 import { esc, formatDurationSeconds, formatIstDateTime, statusClass } from '../utils.js';
 
 export function renderStudentPortal(root, ctx) {
-  if (CONFIG.ENFORCE_OS_GATE && !enforceOsGateOrRedirect()) {
+  const initialPs = getPortalSettings();
+  if (initialPs.enforceOsGate && !enforceOsGateOrRedirect()) {
     return () => {};
   }
 
@@ -256,8 +267,9 @@ export function renderStudentPortal(root, ctx) {
     const pct = Math.max(0, Math.min(100, Number(r.percentage || 0)));
     const cats = Object.entries(r.categoryBreakdown || {});
     const local = getLocalIntegrity(r.submissionId, r.rollNumber, r.testId);
+    const ps = getPortalSettings();
     const sneakUsed = r.sneakOuts != null ? Number(r.sneakOuts) || 0 : local ? Number(local.sneakOuts) || 0 : null;
-    const sneakMax = Number(r.maxSneakOuts || local?.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS);
+    const sneakMax = Number(r.maxSneakOuts || local?.maxSneakOuts || ps.maxSneakOuts);
     const sneakLeft = sneakUsed != null ? Math.max(0, sneakMax - sneakUsed) : null;
     const submitReason = r.autoSubmitReason || local?.autoSubmitReason || 'MANUAL';
     const device = r.device || local?.device || '';
@@ -369,15 +381,19 @@ export function renderStudentPortal(root, ctx) {
               : ''
           }
 
-          <div class="mt-5">
-            ${bannerHtml('info', 'For exam security, individual question answers and answer keys are withheld.', { title: 'Strict No-Answers Policy' })}
-          </div>
+          ${
+            ps.strictNoAnswers
+              ? `<div class="mt-5">
+                  ${bannerHtml('info', 'For exam security, individual question answers and answer keys are withheld.', { title: 'Strict No-Answers Policy' })}
+                </div>`
+              : ''
+          }
 
           <div class="flex flex-wrap justify-between gap-2 text-xs text-muted mt-6" style="padding-top:16px;border-top:1px solid var(--border);">
             <span class="mono tabular">Receipt ID: ${esc(r.submissionId)}</span>
             <span class="inline-flex items-center gap-1">${ICONS.clock('icon-sm')} Grading source: <span class="mono">${esc(r.gradingSource)}</span> · Verification: <span class="mono">${esc(r.verificationStatus)}</span></span>
           </div>
-          <p class="vvmg-footer mt-4">${esc(CONFIG.INSTITUTION_NAME)} (${esc(CONFIG.INSTITUTION_SHORT)}) · ${esc(CONFIG.DEVELOPED_BY)}</p>
+          <p class="vvmg-footer mt-4">${esc(ps.institutionName)} (${esc(ps.institutionShort)}) · ${esc(ps.developedBy)}</p>
         </section>
       </div>
     `;
@@ -544,7 +560,7 @@ export function renderStudentPortal(root, ctx) {
           unansweredCount: graded.unansweredCount,
           categoryBreakdown: graded.categoryBreakdown,
           sneakOuts: ex.tabSwitches || 0,
-          maxSneakOuts: ex.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS,
+          maxSneakOuts: ex.maxSneakOuts || getPortalSettings().maxSneakOuts,
           autoSubmitReason: reason,
           contactEmail,
         },
@@ -553,7 +569,7 @@ export function renderStudentPortal(root, ctx) {
       const finalLog = sneakTracker ? sneakTracker.getLog() : Array.isArray(ex.sneakLog) ? [...ex.sneakLog] : [];
       clearAttemptDraft(ex.attempt.attemptId);
       clearExamListeners();
-      const maxSneak = ex.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS;
+      const maxSneak = ex.maxSneakOuts || getPortalSettings().maxSneakOuts;
       const sneakUsed = ex.tabSwitches || 0;
       const receiptBase = res.data.receipt || {};
       recordLocalIntegrity({
@@ -616,10 +632,11 @@ export function renderStudentPortal(root, ctx) {
     // Collect HTTPS-safe network telemetry asynchronously in the background
     void ensureNetworkTelemetry();
 
+    const psLive = getPortalSettings();
     sneakTracker = new SneakOutTracker({
       initialCount: exStart.tabSwitches || 0,
       initialLog: exStart.sneakLog || [],
-      max: exStart.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS,
+      max: exStart.maxSneakOuts || psLive.maxSneakOuts,
       onUpdate({ count, log, justLeft }) {
         const ex = state.active;
         if (!ex) return;
@@ -657,7 +674,7 @@ export function renderStudentPortal(root, ctx) {
     timerId = window.setInterval(updateTimer, 1000);
 
     // Docked DevTools dimension heuristic on Linux desktop (2 consecutive strikes)
-    if (osStatus.osName === 'Linux') {
+    if (psLive.devtoolsHeuristic && osStatus.osName === 'Linux') {
       devToolsInterval = window.setInterval(() => {
         if (!state.active || submitLocked || autoSubmitted) return;
         const wDiff = Math.abs((window.outerWidth || 0) - (window.innerWidth || 0));
@@ -733,7 +750,9 @@ export function renderStudentPortal(root, ctx) {
     };
     document.addEventListener('fullscreenchange', fsHandler);
 
-    shortcutCleanup = installShortcutBlocker((msg) => showBlockedToast(msg));
+    if (psLive.shortcutBlocker) {
+      shortcutCleanup = installShortcutBlocker((msg) => showBlockedToast(msg));
+    }
 
     keyHandler = (e) => {
       const ex = state.active;
@@ -776,7 +795,7 @@ export function renderStudentPortal(root, ctx) {
     const isMarked = ex.marked.has(q.number);
     const options = Object.entries(q.options || {}).sort(([a], [b]) => a.localeCompare(b));
 
-    const maxSneak = ex.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS;
+    const maxSneak = ex.maxSneakOuts || getPortalSettings().maxSneakOuts;
     const sneakLeft = Math.max(0, maxSneak - ex.tabSwitches);
     const sneakCls = sneakLeft <= 0 ? 'crit' : sneakLeft === 1 ? 'warn' : '';
 
@@ -1028,7 +1047,9 @@ export function renderStudentPortal(root, ctx) {
   }
 
   function paintLobby() {
+    const ps = getPortalSettings();
     const exam = state.lobbyExam;
+    const effMaxSneak = Number(exam.maxSneakOuts) || ps.maxSneakOuts;
     const strategy = [
       'Read each question carefully before selecting your option or typing your answer.',
       'Your countdown timer is anchored to the server deadline and runs continuously.',
@@ -1041,7 +1062,7 @@ export function renderStudentPortal(root, ctx) {
       <div class="portal-shell">
         <header class="topbar">
           <div class="topbar-inner">
-            <span class="brand">${esc(CONFIG.INSTITUTION_NAME)} (${esc(CONFIG.INSTITUTION_SHORT)})</span>
+            <span class="brand">${esc(ps.institutionName)} (${esc(ps.institutionShort)})</span>
             <div class="flex items-center gap-2">
               ${utilityTogglesHtml()}
               <button type="button" class="btn btn-ghost btn-xs" id="btn-lobby-back">Back to Examinations</button>
@@ -1077,9 +1098,11 @@ export function renderStudentPortal(root, ctx) {
               </div>
               <div class="stat-box">
                 <span class="stat-label">Max Sneak-Outs</span>
-                <strong class="stat-value tabular">${Number(exam.maxSneakOuts) || CONFIG.MAX_SNEAK_OUTS}</strong>
+                <strong class="stat-value tabular">${effMaxSneak}</strong>
               </div>
             </div>
+
+            ${ps.defaultStrategyNote ? bannerHtml('info', esc(ps.defaultStrategyNote), { title: 'Notice from Administration' }) : ''}
 
             <div class="strategy-box">
               <h2>Exam Strategy &amp; Instructions</h2>
@@ -1088,7 +1111,7 @@ export function renderStudentPortal(root, ctx) {
             </div>
 
             <div class="rules-notice">
-              <strong>Integrity Rules:</strong> You have <strong>${Number(exam.maxSneakOuts) || CONFIG.MAX_SNEAK_OUTS} sneak-out(s)</strong> allowed. Switching tabs, blurring the window, or minimizing deducts one — at <strong>0 left</strong>, your exam submits automatically.
+              <strong>Integrity Rules:</strong> You have <strong>${effMaxSneak} sneak-out(s)</strong> allowed. Switching tabs, blurring the window, or minimizing deducts one — at <strong>0 left</strong>, your exam submits automatically.
             </div>
 
             ${state.lobbyError ? bannerHtml('error', esc(state.lobbyError)) : ''}
@@ -1098,7 +1121,7 @@ export function renderStudentPortal(root, ctx) {
             </button>
 
             <footer class="vvmg-footer">
-              ${esc(CONFIG.INSTITUTION_NAME)} (${esc(CONFIG.INSTITUTION_SHORT)}) · ${esc(CONFIG.DEVELOPED_BY)} · <span class="mono">${esc(deviceInfo)}</span>
+              ${esc(ps.institutionName)} (${esc(ps.institutionShort)}) · ${esc(ps.developedBy)} · <span class="mono">${esc(deviceInfo)}</span>
             </footer>
           </section>
         </main>
@@ -1133,7 +1156,7 @@ export function renderStudentPortal(root, ctx) {
         const draft = loadAttemptDraft(startRes.data.attemptId);
         state.lobbyExam = null;
         state.lobbyStarting = false;
-        const maxSneakOuts = Number(exam.maxSneakOuts) || CONFIG.MAX_SNEAK_OUTS;
+        const maxSneakOuts = Number(exam.maxSneakOuts) || ps.maxSneakOuts;
         state.active = {
           scheduleId: exam.scheduleId,
           title: exam.title || bundle.title,
@@ -1273,16 +1296,21 @@ export function renderStudentPortal(root, ctx) {
       bodyContent = `<div class="stack">${header}${state.error ? bannerHtml('error', esc(state.error)) : ''}${mainArea}</div>`;
     }
 
+    const psNav = getPortalSettings();
+    const maxEmails = getMaxLinkedEmails();
     root.innerHTML = `
       <div class="portal-shell">
         <header class="topbar">
           <div class="topbar-inner">
-            <span class="brand">${esc(CONFIG.APP_NAME)}</span>
+            <span class="brand">${esc(psNav.appName)}</span>
             <nav class="topnav">
               <button type="button" class="topnav-link ${isExams && !state.receipt ? 'active' : ''}" data-tab="exams">Examinations</button>
               <button type="button" class="topnav-link ${!isExams && !state.receipt ? 'active' : ''}" data-tab="results">My Results</button>
             </nav>
             <div class="flex items-center gap-2">
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-stu-emails" title="Manage linked Gmail accounts">
+                Gmails (${getLinkedEmails(student.rollNumber).length}/${maxEmails})
+              </button>
               ${utilityTogglesHtml()}
               <button type="button" class="btn btn-ghost btn-xs" id="btn-logout">${ICONS.logout('icon-sm')} Sign Out</button>
             </div>
@@ -1295,6 +1323,7 @@ export function renderStudentPortal(root, ctx) {
     bindUtilityToggles();
     if (state.receipt) animateReceiptRing();
     root.querySelector('#btn-logout')?.addEventListener('click', () => void ctx.logout());
+    root.querySelector('#btn-stu-emails')?.addEventListener('click', () => openMyEmailsModal());
     root.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.receipt = null;
@@ -1319,7 +1348,7 @@ export function renderStudentPortal(root, ctx) {
       const local = getLocalIntegrity(r.submissionId, r.rollNumber, r.testId);
       downloadReceiptTxt(r, {
         sneakUsed: r.sneakOuts != null ? Number(r.sneakOuts) || 0 : local ? Number(local.sneakOuts) || 0 : null,
-        sneakMax: Number(r.maxSneakOuts || local?.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS),
+        sneakMax: Number(r.maxSneakOuts || local?.maxSneakOuts || getPortalSettings().maxSneakOuts),
         submitReason: r.autoSubmitReason || local?.autoSubmitReason || 'MANUAL',
         device: r.device || local?.device || '',
         contactEmail: r.contactEmail || local?.contactEmail || contactEmail || '',
@@ -1350,6 +1379,119 @@ export function renderStudentPortal(root, ctx) {
           paint();
         }
       });
+    });
+  }
+
+  function openMyEmailsModal() {
+    const ps = getPortalSettings();
+    const maxEmails = getMaxLinkedEmails();
+    const renderInner = async (mRoot, close, msg = null) => {
+      const list = getLinkedEmails(student.rollNumber);
+      const cookieFlags = await Promise.all(list.map((e) => hasPasswordCookieForEmail(e.email)));
+      const full = list.length >= maxEmails;
+      const body = mRoot.querySelector('#stu-emails-body');
+      if (!body) return;
+
+      body.innerHTML = `
+        <div class="stack-sm">
+          ${msg ? bannerHtml(msg.type, esc(msg.text)) : ''}
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-muted">Roll ${esc(student.rollNumber)} · Linked Gmail IDs</span>
+            <span class="email-count-badge ${full ? 'full' : ''}">${list.length} / ${maxEmails}</span>
+          </div>
+          ${
+            list.length
+              ? `<ul class="linked-email-list">${list
+                  .map(
+                    (entry, idx) => `<li class="linked-email-row">
+                      <div class="flex-1 min-w-0">
+                        <div class="mono text-xs fw-600 truncate">${esc(entry.email)}</div>
+                        <div class="text-xs text-muted mt-1">
+                          ${entry.verified ? '<span class="st-ok fw-500">Verified</span>' : 'Pending verification'}
+                          ${cookieFlags[idx] ? ' · One-tap cookie saved' : ''}
+                          ${entry.email === contactEmail ? ' · Active session' : ''}
+                        </div>
+                      </div>
+                      <button type="button" class="btn-link err text-xs" data-stu-rm-email="${esc(entry.email)}">Remove</button>
+                    </li>`,
+                  )
+                  .join('')}</ul>`
+              : `<p class="text-xs text-muted">No Gmail accounts linked yet.</p>`
+          }
+          <div class="summary-box stack-xs">
+            ${
+              ps.allowCookieLogin
+                ? `<label class="field-label" for="stu-extra-pw">Optional: Enter your password to save an encrypted cookie for the newly linked Gmail</label>
+                   <input type="password" class="input input-sm" id="stu-extra-pw" placeholder="Leave blank to link email only" autocomplete="current-password" />`
+                : `<p class="text-xs text-muted">Cookie credential recall is currently disabled by administrator policy.</p>`
+            }
+            <button type="button" class="btn btn-primary btn-xs mt-2 w-full" id="btn-stu-link-google" ${full ? 'disabled' : ''}>
+              ${full ? `Limit reached (${maxEmails}/${maxEmails})` : `${ICONS.plus('icon-sm')} Link Another Gmail via Google`}
+            </button>
+          </div>
+          <div class="modal-foot" style="justify-content:space-between;">
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-stu-forget-cookies" ${!cookieFlags.some(Boolean) ? 'disabled' : ''}>Forget Saved Cookies</button>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-stu-emails-done">Done</button>
+          </div>
+        </div>
+      `;
+
+      body.querySelector('#btn-stu-emails-done')?.addEventListener('click', () => {
+        close();
+        paint();
+      });
+      body.querySelector('#btn-stu-forget-cookies')?.addEventListener('click', async () => {
+        await clearAllPasswordCookiesForStudent(student.rollNumber);
+        await renderInner(mRoot, close, { type: 'success', text: 'All saved login cookies for your account were cleared from this browser.' });
+      });
+      body.querySelectorAll('[data-stu-rm-email]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await unlinkEmailFromStudent(student.rollNumber, btn.dataset.stuRmEmail);
+          paint();
+          await renderInner(mRoot, close, { type: 'info', text: `Unlinked ${btn.dataset.stuRmEmail} and cleared its cookie.` });
+        });
+      });
+      body.querySelector('#btn-stu-link-google')?.addEventListener('click', async (ev) => {
+        const pwVal = ps.allowCookieLogin ? String(body.querySelector('#stu-extra-pw')?.value || '') : '';
+        ev.currentTarget.disabled = true;
+        try {
+          const gUser = await signInWithGoogleEmail();
+          const res = linkEmailToStudent(student.rollNumber, gUser.email, {
+            displayName: gUser.displayName,
+            addedBy: 'student',
+            verified: true,
+          });
+          if (!res.ok) {
+            await renderInner(mRoot, close, { type: 'error', text: res.error });
+            return;
+          }
+          let savedCookie = false;
+          if (pwVal && gUser.uid && ps.allowCookieLogin) {
+            savedCookie = await savePasswordCookieForEmail({
+              email: gUser.email,
+              uid: gUser.uid,
+              rollNumber: student.rollNumber,
+              password: pwVal,
+            });
+          }
+          paint();
+          await renderInner(mRoot, close, {
+            type: 'success',
+            text: `Linked ${gUser.email}${savedCookie ? ' and saved encrypted login cookie' : ''}.`,
+          });
+        } catch (err) {
+          await renderInner(mRoot, close, { type: 'error', text: describeGoogleAuthError(err) });
+        }
+      });
+    };
+
+    openModal({
+      title: 'My Linked Gmail Accounts',
+      description: `Link up to ${maxEmails} Gmail IDs to sign in faster with Google.`,
+      bodyHtml: `<div id="stu-emails-body"><p class="text-xs text-muted">Loading…</p></div>`,
+      onMount(mRoot, close) {
+        void renderInner(mRoot, close);
+      },
     });
   }
 

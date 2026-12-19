@@ -23,10 +23,11 @@ export async function signInWithGoogleEmail() {
     const result = await signInWithPopup(auth, provider);
     const email = String(result.user?.email || '').trim().toLowerCase();
     const displayName = String(result.user?.displayName || '').trim();
+    const uid = String(result.user?.uid || '').trim();
     if (!email) {
       throw new Error('Google did not return an email address. Please try another account.');
     }
-    return { email, displayName };
+    return { email, displayName, uid };
   } finally {
     try {
       await signOut(auth);
