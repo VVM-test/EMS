@@ -18,6 +18,7 @@ export function mountTests(container, { token }) {
     questionsText: '',
     answersText: '',
     locked: false,
+    dirty: false,
     editorTab: 'questions',
     validation: null,
     busy: null,
@@ -74,8 +75,8 @@ export function mountTests(container, { token }) {
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <button type="button" class="btn btn-secondary btn-xs" id="t-preview" ${s.busy ? 'disabled' : ''}>${ICONS.eye('icon-sm')} Preview</button>
-              <button type="button" class="btn btn-secondary btn-xs" id="t-validate" ${s.busy ? 'disabled' : ''}>${ICONS.checkCircle('icon-sm')} ${s.busy === 'validate' ? 'Validating…' : 'Validate'}</button>
-              <button type="button" class="btn btn-primary btn-xs" id="t-save" ${s.busy ? 'disabled' : ''}>${ICONS.save('icon-sm')} ${s.busy === 'save' ? 'Saving…' : 'Save Draft'}</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="t-save" ${s.busy ? 'disabled' : ''}>${ICONS.save('icon-sm')} ${s.busy === 'save' ? 'Saving…' : 'Save Draft'}</button>
+              <button type="button" class="btn btn-primary btn-xs" id="t-validate" ${s.busy ? 'disabled' : ''}>${ICONS.checkCircle('icon-sm')} ${s.busy === 'validate' ? 'Validating…' : 'Validate'}</button>
               <button type="button" class="modal-close" id="t-close-ed" aria-label="Close editor">${ICONS.x()}</button>
             </div>
           </div>
@@ -169,6 +170,7 @@ export function mountTests(container, { token }) {
                     <td class="text-right" style="white-space:nowrap;">
                       <div class="inline-flex items-center gap-3">
                         <button type="button" class="btn-link" data-edit="${esc(t.testId)}">Edit</button>
+                        ${t.status === 'DRAFT' ? `<button type="button" class="btn-link ok" data-val="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>${s.busy === `val-${t.testId}` ? 'Validating…' : 'Validate'}</button>` : ''}
                         ${t.status === 'VALIDATED' ? `<button type="button" class="btn-link ok" data-pub="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>${s.busy === `pub-${t.testId}` ? 'Publishing…' : 'Publish'}</button>` : ''}
                         ${t.status !== 'ARCHIVED' && !t.locked ? `<button type="button" class="btn-link muted" data-arch="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>Archive</button>` : ''}
                       </div>
@@ -197,6 +199,7 @@ export function mountTests(container, { token }) {
       s.questionsText = '';
       s.answersText = '';
       s.locked = false;
+      s.dirty = false;
       s.validation = null;
       s.editorTab = 'questions';
       s.editorOpen = true;
@@ -215,10 +218,10 @@ export function mountTests(container, { token }) {
       btn.addEventListener('click', () => { s.editorTab = btn.dataset.edTab; paint(); });
     });
 
-    container.querySelector('#t-q-text')?.addEventListener('input', (e) => { s.questionsText = e.target.value; s.validation = null; });
-    container.querySelector('#t-a-text')?.addEventListener('input', (e) => { s.answersText = e.target.value; s.validation = null; });
-    container.querySelector('#t-title')?.addEventListener('input', (e) => { s.title = e.target.value; });
-    container.querySelector('#t-instr')?.addEventListener('input', (e) => { s.instructions = e.target.value; });
+    container.querySelector('#t-q-text')?.addEventListener('input', (e) => { s.questionsText = e.target.value; s.dirty = true; s.validation = null; });
+    container.querySelector('#t-a-text')?.addEventListener('input', (e) => { s.answersText = e.target.value; s.dirty = true; s.validation = null; });
+    container.querySelector('#t-title')?.addEventListener('input', (e) => { s.title = e.target.value; s.dirty = true; });
+    container.querySelector('#t-instr')?.addEventListener('input', (e) => { s.instructions = e.target.value; s.dirty = true; });
 
     container.querySelector('#t-upload')?.addEventListener('change', (e) => {
       const file = e.target.files?.[0];
@@ -227,6 +230,7 @@ export function mountTests(container, { token }) {
       reader.onload = () => {
         if (s.editorTab === 'questions') s.questionsText = String(reader.result || '');
         else s.answersText = String(reader.result || '');
+        s.dirty = true;
         s.validation = null;
         paint();
       };
@@ -242,7 +246,8 @@ export function mountTests(container, { token }) {
         s.editingId = res.data.testId;
         s.expectedVersion = res.data.version;
         s.title = res.data.title;
-        s.notice = `Saved draft "${res.data.title}" (v${res.data.version}).`;
+        s.dirty = false;
+        s.notice = `Saved draft "${res.data.title}" (v${res.data.version}). Status is ${res.data.status}${res.data.status === 'DRAFT' ? ' — click Validate to make it available in the Scheduler.' : '.'}`;
         void load();
       } catch (err) {
         s.error = err instanceof Error ? err.message : 'Failed to save draft.';
@@ -254,13 +259,25 @@ export function mountTests(container, { token }) {
     container.querySelector('#t-validate')?.addEventListener('click', async () => {
       s.busy = 'validate'; s.error = null; s.notice = null; paint();
       try {
+        if ((!s.editingId || s.dirty) && !s.locked) {
+          if (!s.questionsText.trim() || !s.answersText.trim()) {
+            throw new Error('Paste or upload both questions.txt and answers.txt before validating.');
+          }
+          const savePayload = { op: 'save', title: s.title, instructions: s.instructions, questionsText: s.questionsText, answersText: s.answersText };
+          if (s.editingId) { savePayload.testId = s.editingId; savePayload.expectedVersion = s.expectedVersion; }
+          const saved = await gasCall('admin/tests', savePayload, { token });
+          s.editingId = saved.data.testId;
+          s.expectedVersion = saved.data.version;
+          s.title = saved.data.title;
+          s.dirty = false;
+        }
         const payload = s.editingId ? { testId: s.editingId } : { questionsText: s.questionsText, answersText: s.answersText };
         const res = await gasCall('admin/tests/validate', payload, { token });
         s.validation = res.data;
         if (s.editingId) {
           s.notice = res.data.ok
-            ? 'Validation passed. Ready to schedule or publish.'
-            : `Validation found ${res.data.errors.length} error(s).`;
+            ? 'Validation passed. This test is now available in the Scheduler and ready to publish.'
+            : `Draft saved, but validation found ${res.data.errors.length} error(s). Fix them before scheduling.`;
           void load();
         }
       } catch (err) {
@@ -318,11 +335,33 @@ export function mountTests(container, { token }) {
           s.questionsText = res.data.questionsText || '';
           s.answersText = res.data.answersText || '';
           s.locked = Boolean(res.data.locked);
+          s.dirty = false;
           s.validation = res.data.validation || null;
           s.editorTab = 'questions';
           s.editorOpen = true;
         } catch (err) {
           s.error = err instanceof Error ? err.message : 'Could not load test draft.';
+        } finally {
+          s.busy = null; paint();
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-val]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.val;
+        s.busy = `val-${id}`; s.error = null; s.notice = null; paint();
+        try {
+          const res = await gasCall('admin/tests/validate', { testId: id }, { token });
+          if (res.data.ok) {
+            s.notice = `Test ${id} validated and is now ready to schedule or publish.`;
+          } else {
+            const firstErr = res.data.errors?.[0];
+            s.error = `Validation failed for ${id} (${res.data.errors.length} error(s))${firstErr ? `: ${firstErr.message}` : ''}. Click Edit to inspect and fix.`;
+          }
+          void load();
+        } catch (err) {
+          s.error = err instanceof Error ? err.message : 'Validation failed.';
         } finally {
           s.busy = null; paint();
         }

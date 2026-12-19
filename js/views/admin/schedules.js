@@ -4,17 +4,19 @@ import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml 
 import { esc, statusClass, toIstDatetimeLocal } from '../../utils.js';
 
 export function mountSchedules(container, { token }) {
-  const s = { schedules: [], validatedTests: [], view: 'upcoming', loading: true, busy: null, error: null, notice: null };
+  const s = { schedules: [], validatedTests: [], draftCount: 0, view: 'upcoming', loading: true, busy: null, error: null, notice: null };
 
   async function load() {
     s.loading = true; s.error = null; paint();
     try {
       const [sr, tr] = await Promise.all([
         gasCall('admin/schedules', { op: 'list', view: s.view }, { token }),
-        gasCall('admin/tests', { op: 'list', status: 'VALIDATED' }, { token }),
+        gasCall('admin/tests', { op: 'list' }, { token }),
       ]);
+      const allTests = tr.data.tests || [];
       s.schedules = sr.data.schedules || [];
-      s.validatedTests = tr.data.tests || [];
+      s.validatedTests = allTests.filter((t) => t.status === 'VALIDATED');
+      s.draftCount = allTests.filter((t) => t.status === 'DRAFT').length;
     } catch (err) {
       s.error = err instanceof Error ? err.message : 'Failed to load schedules.';
     } finally {
@@ -36,10 +38,17 @@ export function mountSchedules(container, { token }) {
           ${
             !target
               ? `<div><label class="field-label">Validated test</label>
-                  <select class="select" name="testId" required>
-                    <option value="">Select a validated test…</option>
+                  <select class="select" name="testId" required ${s.validatedTests.length === 0 ? 'disabled' : ''}>
+                    <option value="">${s.validatedTests.length === 0 ? 'No validated tests available' : 'Select a validated test…'}</option>
                     ${s.validatedTests.map((t) => `<option value="${esc(t.testId)}" ${t.testId === defTest ? 'selected' : ''}>${esc(t.title)} (${esc(t.testId)})</option>`).join('')}
                   </select>
+                  ${
+                    s.validatedTests.length === 0
+                      ? `<p class="text-xs st-warn mt-2">${s.draftCount > 0 ? `You have ${s.draftCount} DRAFT test(s) that are not validated yet.` : 'No validated tests exist yet.'} Open <strong>Test Workspace</strong> and click <strong>Validate</strong> so the test passes with 0 errors before scheduling.</p>`
+                      : s.draftCount > 0
+                        ? `<p class="text-xs text-muted mt-1">${s.draftCount} DRAFT test(s) are hidden until validated in Test Workspace.</p>`
+                        : ''
+                  }
                 </div>`
               : ''
           }
@@ -51,7 +60,7 @@ export function mountSchedules(container, { token }) {
           ${!target ? `<label class="flex items-center gap-2 text-sm"><input type="checkbox" name="enabled" checked /> Enable automatic publishing and student access</label>` : ''}
           <div class="modal-foot">
             <button type="button" class="btn btn-secondary" data-cancel-sch>Cancel</button>
-            <button type="submit" class="btn btn-primary">${target ? 'Save Changes' : 'Create Schedule'}</button>
+            <button type="submit" class="btn btn-primary" ${!target && s.validatedTests.length === 0 ? 'disabled' : ''}>${target ? 'Save Changes' : 'Create Schedule'}</button>
           </div>
         </form>
       `,
@@ -117,7 +126,12 @@ export function mountSchedules(container, { token }) {
     let table = '';
     if (s.loading) table = loadingRowsHtml(4);
     else if (s.schedules.length === 0) {
-      table = emptyStateHtml('No schedules in this view', 'Only validated tests can be scheduled. DB-en holds one published test at a time, so schedules cannot overlap.');
+      table = emptyStateHtml(
+        'No schedules in this view',
+        s.validatedTests.length === 0 && s.draftCount > 0
+          ? `You have ${s.draftCount} DRAFT test(s) in Test Workspace. Validate a test with 0 errors so it appears in the Scheduler.`
+          : 'Only validated tests can be scheduled. DB-en holds one published test at a time, so schedules cannot overlap.',
+      );
     } else {
       table = `<div class="table-wrap"><div class="table-scroll"><table class="data-table">
         <thead><tr><th>Examination</th><th>Window (IST)</th><th class="text-right">Duration</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
@@ -149,7 +163,20 @@ export function mountSchedules(container, { token }) {
       </table></div></div>`;
     }
 
-    container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}<div class="stack-sm">${tabs}${table}</div></div>`;
+    const readyHint =
+      !s.loading && s.validatedTests.length > 0
+        ? bannerHtml(
+            'info',
+            `<strong>${s.validatedTests.length} validated test(s)</strong> ready to schedule — click <strong>Schedule Exam</strong> above to pick one and set its time window.${s.draftCount > 0 ? ` (${s.draftCount} draft(s) hidden until validated.)` : ''}`,
+          )
+        : !s.loading && s.draftCount > 0
+          ? bannerHtml(
+              'warning',
+              `<strong>0 validated tests</strong> found, but you have <strong>${s.draftCount} DRAFT test(s)</strong> in Test Workspace. Click <strong>Validate</strong> on a draft so its status changes to <strong>VALIDATED</strong>.`,
+            )
+          : '';
+
+    container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${readyHint}<div class="stack-sm">${tabs}${table}</div></div>`;
     container.querySelector('#sch-refresh')?.addEventListener('click', () => void load());
     container.querySelector('#sch-new')?.addEventListener('click', () => openForm(null));
     container.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { s.view = b.dataset.view; void load(); }));
