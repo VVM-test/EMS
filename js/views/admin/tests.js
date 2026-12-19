@@ -3,7 +3,7 @@ import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml } from '../../ui.js';
 import { esc, formatIstDateTime, statusClass } from '../../utils.js';
 
-export function mountTests(container, { token }) {
+export function mountTests(container, { token, navigate }) {
   const s = {
     tests: [],
     statusFilter: '',
@@ -12,6 +12,7 @@ export function mountTests(container, { token }) {
     notice: null,
     editorOpen: false,
     editingId: null,
+    editingStatus: null,
     expectedVersion: undefined,
     title: '',
     instructions: '',
@@ -70,7 +71,7 @@ export function mountTests(container, { token }) {
         <section class="card">
           <div class="card-header">
             <div>
-              <h2 class="text-sm fw-600" style="font-size:16px;">${s.editingId ? `Editing ${esc(s.editingId)} (v${s.expectedVersion})` : 'New Test Draft'}</h2>
+              <h2 class="text-sm fw-600" style="font-size:16px;">${s.editingId ? `Editing ${esc(s.editingId)} (v${s.expectedVersion})${s.editingStatus ? ` · <span class="${statusClass(s.editingStatus)}">${esc(s.editingStatus)}</span>` : ''}` : 'New Test Draft'}</h2>
               ${s.locked ? `<p class="text-xs st-warn mt-1">Attached to an active schedule — content is locked until closed or cancelled.</p>` : ''}
             </div>
             <div class="flex flex-wrap items-center gap-2">
@@ -171,6 +172,7 @@ export function mountTests(container, { token }) {
                       <div class="inline-flex items-center gap-3">
                         <button type="button" class="btn-link" data-edit="${esc(t.testId)}">Edit</button>
                         ${t.status === 'DRAFT' ? `<button type="button" class="btn-link ok" data-val="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>${s.busy === `val-${t.testId}` ? 'Validating…' : 'Validate'}</button>` : ''}
+                        ${t.status === 'VALIDATED' && navigate ? `<button type="button" class="btn-link" data-sch="${esc(t.testId)}">Schedule</button>` : ''}
                         ${t.status === 'VALIDATED' ? `<button type="button" class="btn-link ok" data-pub="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>${s.busy === `pub-${t.testId}` ? 'Publishing…' : 'Publish'}</button>` : ''}
                         ${t.status !== 'ARCHIVED' && !t.locked ? `<button type="button" class="btn-link muted" data-arch="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>Archive</button>` : ''}
                       </div>
@@ -193,6 +195,7 @@ export function mountTests(container, { token }) {
 
     const openNew = () => {
       s.editingId = null;
+      s.editingStatus = null;
       s.expectedVersion = undefined;
       s.title = '';
       s.instructions = '';
@@ -244,6 +247,7 @@ export function mountTests(container, { token }) {
         if (s.editingId) { payload.testId = s.editingId; payload.expectedVersion = s.expectedVersion; }
         const res = await gasCall('admin/tests', payload, { token });
         s.editingId = res.data.testId;
+        s.editingStatus = res.data.status;
         s.expectedVersion = res.data.version;
         s.title = res.data.title;
         s.dirty = false;
@@ -267,6 +271,7 @@ export function mountTests(container, { token }) {
           if (s.editingId) { savePayload.testId = s.editingId; savePayload.expectedVersion = s.expectedVersion; }
           const saved = await gasCall('admin/tests', savePayload, { token });
           s.editingId = saved.data.testId;
+          s.editingStatus = saved.data.status;
           s.expectedVersion = saved.data.version;
           s.title = saved.data.title;
           s.dirty = false;
@@ -275,9 +280,10 @@ export function mountTests(container, { token }) {
         const res = await gasCall('admin/tests/validate', payload, { token });
         s.validation = res.data;
         if (s.editingId) {
+          s.editingStatus = res.data.ok ? 'VALIDATED' : 'DRAFT';
           s.notice = res.data.ok
-            ? 'Validation passed. This test is now available in the Scheduler and ready to publish.'
-            : `Draft saved, but validation found ${res.data.errors.length} error(s). Fix them before scheduling.`;
+            ? 'Validation passed (status is now VALIDATED). This test is available in the Scheduler and ready to publish.'
+            : `Draft saved, but validation found ${res.data.errors.length} error(s). Status remains DRAFT.`;
           void load();
         }
       } catch (err) {
@@ -329,6 +335,7 @@ export function mountTests(container, { token }) {
         try {
           const res = await gasCall('admin/tests', { op: 'get', testId: btn.dataset.edit }, { token });
           s.editingId = res.data.testId;
+          s.editingStatus = res.data.status;
           s.expectedVersion = res.data.version;
           s.title = res.data.title || '';
           s.instructions = res.data.instructions || '';
@@ -366,6 +373,10 @@ export function mountTests(container, { token }) {
           s.busy = null; paint();
         }
       });
+    });
+
+    container.querySelectorAll('[data-sch]').forEach((btn) => {
+      btn.addEventListener('click', () => navigate?.('schedules'));
     });
 
     container.querySelectorAll('[data-pub]').forEach((btn) => {

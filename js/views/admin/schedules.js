@@ -4,7 +4,7 @@ import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml 
 import { esc, statusClass, toIstDatetimeLocal } from '../../utils.js';
 
 export function mountSchedules(container, { token }) {
-  const s = { schedules: [], validatedTests: [], draftCount: 0, view: 'upcoming', loading: true, busy: null, error: null, notice: null };
+  const s = { schedules: [], allTests: [], validatedTests: [], draftTests: [], draftCount: 0, view: 'upcoming', loading: true, busy: null, error: null, notice: null };
 
   async function load() {
     s.loading = true; s.error = null; paint();
@@ -13,10 +13,13 @@ export function mountSchedules(container, { token }) {
         gasCall('admin/schedules', { op: 'list', view: s.view }, { token }),
         gasCall('admin/tests', { op: 'list' }, { token }),
       ]);
-      const allTests = tr.data.tests || [];
-      s.schedules = sr.data.schedules || [];
-      s.validatedTests = allTests.filter((t) => t.status === 'VALIDATED');
-      s.draftCount = allTests.filter((t) => t.status === 'DRAFT').length;
+      const allTests = Array.isArray(tr.data?.tests) ? tr.data.tests : [];
+      const norm = (st) => String(st || '').trim().toUpperCase();
+      s.allTests = allTests;
+      s.schedules = Array.isArray(sr.data?.schedules) ? sr.data.schedules : [];
+      s.validatedTests = allTests.filter((t) => norm(t.status) === 'VALIDATED');
+      s.draftTests = allTests.filter((t) => norm(t.status) === 'DRAFT');
+      s.draftCount = s.draftTests.length;
     } catch (err) {
       s.error = err instanceof Error ? err.message : 'Failed to load schedules.';
     } finally {
@@ -103,6 +106,25 @@ export function mountSchedules(container, { token }) {
     }
   }
 
+  async function validateDraft(testId) {
+    s.busy = `val-${testId}`; s.error = null; s.notice = null; paint();
+    try {
+      const res = await gasCall('admin/tests/validate', { testId }, { token });
+      if (res.data?.ok) {
+        s.notice = `Test ${testId} validated and is now ready to schedule! Click "Schedule Exam" above.`;
+        await load();
+      } else {
+        const errs = res.data?.errors || [];
+        const detail = errs.slice(0, 3).map((e) => `${e.code}${e.question ? ` (Q${e.question})` : ''}: ${e.message}`).join(' | ');
+        s.error = `Validation failed for ${testId} (${errs.length} error(s))${detail ? ` — ${detail}` : ''}`;
+      }
+    } catch (err) {
+      s.error = err instanceof Error ? err.message : 'Validation failed.';
+    } finally {
+      s.busy = null; paint();
+    }
+  }
+
   function paint() {
     const header = pageHeaderHtml({
       title: 'Examination Scheduler',
@@ -163,18 +185,27 @@ export function mountSchedules(container, { token }) {
       </table></div></div>`;
     }
 
-    const readyHint =
-      !s.loading && s.validatedTests.length > 0
+    const normStatus = (st) => String(st || '').trim().toUpperCase();
+    const readyHint = s.loading
+      ? ''
+      : s.validatedTests.length > 0
         ? bannerHtml(
             'info',
             `<strong>${s.validatedTests.length} validated test(s)</strong> ready to schedule — click <strong>Schedule Exam</strong> above to pick one and set its time window.${s.draftCount > 0 ? ` (${s.draftCount} draft(s) hidden until validated.)` : ''}`,
           )
-        : !s.loading && s.draftCount > 0
+        : s.allTests.length === 0
           ? bannerHtml(
               'warning',
-              `<strong>0 validated tests</strong> found, but you have <strong>${s.draftCount} DRAFT test(s)</strong> in Test Workspace. Click <strong>Validate</strong> on a draft so its status changes to <strong>VALIDATED</strong>.`,
+              `The backend returned <strong>0 tests</strong>. Open <strong>Test Workspace</strong>, create and save a test, then validate it with 0 errors.`,
             )
-          : '';
+          : bannerHtml(
+              'warning',
+              `<strong>0 validated tests</strong> found (${s.allTests.length} total test(s) on server). Only tests with status <strong>VALIDATED</strong> can be scheduled:<ul class="issue-list warn mt-2">${s.allTests
+                .map(
+                  (t) => `<li><strong>${esc(t.title)}</strong> <span class="mono text-xs">(${esc(t.testId)})</span> — status: <span class="fw-600">${esc(t.status || 'UNKNOWN')}</span>${normStatus(t.status) === 'DRAFT' ? ` <button type="button" class="btn-link ok" data-val-now="${esc(t.testId)}" ${s.busy ? 'disabled' : ''}>${s.busy === `val-${t.testId}` ? 'Validating…' : 'Validate Now'}</button>` : ''}</li>`,
+                )
+                .join('')}</ul>`,
+            );
 
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${readyHint}<div class="stack-sm">${tabs}${table}</div></div>`;
     container.querySelector('#sch-refresh')?.addEventListener('click', () => void load());
@@ -183,6 +214,7 @@ export function mountSchedules(container, { token }) {
     container.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => openForm(s.schedules.find((x) => x.scheduleId === b.dataset.edit))));
     container.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => void runOp(b.dataset.toggle, 'setEnabled', { enabled: b.dataset.en === 'true' })));
     container.querySelectorAll('[data-op]').forEach((b) => b.addEventListener('click', () => void runOp(b.dataset.id, b.dataset.op)));
+    container.querySelectorAll('[data-val-now]').forEach((b) => b.addEventListener('click', () => void validateDraft(b.dataset.valNow)));
   }
 
   void load();
