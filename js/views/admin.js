@@ -1,4 +1,5 @@
 import { CONFIG } from '../config.js';
+import { getTheme, toggleTheme } from '../extras.js';
 import { ICONS } from '../icons.js';
 import { esc } from '../utils.js';
 import { mountAccounts } from './admin/accounts.js';
@@ -129,13 +130,19 @@ export function renderAdminPortal(root, ctx) {
               <button type="button" class="mobile-menu-btn" id="adm-menu-btn" aria-label="Open menu">${ICONS.menu()}</button>
               <p class="text-sm text-muted truncate">Admin Console <span style="margin:0 6px;color:var(--border-strong);">/</span> <strong style="color:var(--text);">${esc(activeLabel)}</strong></p>
             </div>
-            <span class="text-xs text-muted hide-mobile">${isSuperAdmin ? 'Super Admin' : 'Admin'} · ${esc(CONFIG.INSTITUTION_SHORT)}</span>
+            <div class="flex items-center gap-3">
+              <button type="button" class="icon-btn" id="adm-theme-btn" aria-label="Toggle color theme" title="Toggle light/dark theme">
+                ${getTheme() === 'dark' ? ICONS.sun('icon-sm') : ICONS.moon('icon-sm')}
+              </button>
+              <span class="text-xs text-muted hide-mobile">${isSuperAdmin ? 'Super Admin' : 'Admin'} · ${esc(CONFIG.INSTITUTION_SHORT)}</span>
+            </div>
           </header>
           <main class="admin-content" id="admin-module-root"></main>
         </div>
       </div>
     `;
 
+    root.querySelector('#adm-theme-btn')?.addEventListener('click', () => { toggleTheme(); paint(); });
     root.querySelector('#adm-menu-btn')?.addEventListener('click', () => { mobileOpen = true; paint(); });
     root.querySelectorAll('[data-close-drawer]').forEach((b) => b.addEventListener('click', () => { mobileOpen = false; paint(); }));
     root.querySelector('#adm-drawer-bg')?.addEventListener('click', (e) => {

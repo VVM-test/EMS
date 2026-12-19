@@ -32,12 +32,18 @@ export function clearSession() {
   }
 }
 
-export function saveAttemptDraft(attemptId, answers, marked) {
+export function saveAttemptDraft(attemptId, answers, marked, tabSwitches) {
   try {
-    window.sessionStorage.setItem(
-      `${CONFIG.DRAFT_ANSWERS_PREFIX}${attemptId}`,
-      JSON.stringify({ answers, marked }),
-    );
+    const key = `${CONFIG.DRAFT_ANSWERS_PREFIX}${attemptId}`;
+    let count = typeof tabSwitches === 'number' ? tabSwitches : 0;
+    if (typeof tabSwitches !== 'number') {
+      const prevRaw = window.sessionStorage.getItem(key);
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw);
+        if (typeof prev?.tabSwitches === 'number') count = prev.tabSwitches;
+      }
+    }
+    window.sessionStorage.setItem(key, JSON.stringify({ answers, marked, tabSwitches: count }));
   } catch {
     // ignore
   }
@@ -46,14 +52,15 @@ export function saveAttemptDraft(attemptId, answers, marked) {
 export function loadAttemptDraft(attemptId) {
   try {
     const raw = window.sessionStorage.getItem(`${CONFIG.DRAFT_ANSWERS_PREFIX}${attemptId}`);
-    if (!raw) return { answers: {}, marked: [] };
+    if (!raw) return { answers: {}, marked: [], tabSwitches: 0 };
     const parsed = JSON.parse(raw);
     return {
       answers: parsed?.answers && typeof parsed.answers === 'object' ? parsed.answers : {},
       marked: Array.isArray(parsed?.marked) ? parsed.marked : [],
+      tabSwitches: typeof parsed?.tabSwitches === 'number' && parsed.tabSwitches >= 0 ? parsed.tabSwitches : 0,
     };
   } catch {
-    return { answers: {}, marked: [] };
+    return { answers: {}, marked: [], tabSwitches: 0 };
   }
 }
 

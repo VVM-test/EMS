@@ -1,4 +1,21 @@
 import { CONFIG } from '../config.js';
+import {
+  buildReviewItems,
+  getDeviceInfo,
+  getLocalIntegrity,
+  getTheme,
+  installShortcutBlocker,
+  isLocalAttemptLocked,
+  isSoundEnabled,
+  lockLocalAttempt,
+  playClick,
+  playSuccess,
+  playWarn,
+  recordLocalIntegrity,
+  toggleFullscreen,
+  toggleSound,
+  toggleTheme,
+} from '../extras.js';
 import { gasCall, getServerNowMs } from '../gas-client.js';
 import { ICONS } from '../icons.js';
 import { fetchAndVerifyExamBundle, gradeExamInMemory } from '../parser.js';
@@ -16,6 +33,7 @@ export function renderStudentPortal(root, ctx) {
   const session = ctx.session;
   const student = session.user;
   const token = session.token;
+  const deviceInfo = getDeviceInfo();
 
   const state = {
     tab: 'exams',
@@ -25,16 +43,20 @@ export function renderStudentPortal(root, ctx) {
     loadingResults: false,
     error: null,
     receipt: null, // { data, duplicate }
+    reviewFilter: 'all',
     lobbyExam: null,
     lobbyError: '',
     lobbyStarting: false,
-    active: null,  // { title, attempt, bundle, idx, answers, marked, scratchpads, fontScale, filter, tabSwitches, submitError, submitting }
+    active: null,  // { scheduleId, title, attempt, bundle, idx, answers, marked, scratchpads, fontScale, filter, tabSwitches, maxSneakOuts, sneakLog, blockedToast, submitError, submitting }
   };
 
   let timerId = null;
   let keyHandler = null;
   let visHandler = null;
   let unloadHandler = null;
+  let fsHandler = null;
+  let shortcutCleanup = null;
+  let toastTimer = null;
   let pollTimer = null;
   let autoSubmitted = false;
   let submitLocked = false;
@@ -47,9 +69,69 @@ export function renderStudentPortal(root, ctx) {
   function clearExamListeners() {
     clearPollTimer();
     if (timerId) { window.clearInterval(timerId); timerId = null; }
+    if (toastTimer) { window.clearTimeout(toastTimer); toastTimer = null; }
     if (keyHandler) { window.removeEventListener('keydown', keyHandler); keyHandler = null; }
     if (visHandler) { document.removeEventListener('visibilitychange', visHandler); visHandler = null; }
     if (unloadHandler) { window.removeEventListener('beforeunload', unloadHandler); unloadHandler = null; }
+    if (fsHandler) { document.removeEventListener('fullscreenchange', fsHandler); fsHandler = null; }
+    if (shortcutCleanup) { shortcutCleanup(); shortcutCleanup = null; }
+  }
+
+  function showBlockedToast(message) {
+    const ex = state.active;
+    if (!ex || disposed) return;
+    ex.blockedToast = message;
+    let el = root.querySelector('#exam-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'exam-toast';
+      el.className = 'exam-toast';
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      root.appendChild(el);
+    }
+    el.textContent = message;
+    if (toastTimer) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      if (state.active) state.active.blockedToast = '';
+      root.querySelector('#exam-toast')?.remove();
+    }, 2400);
+  }
+
+  function utilityTogglesHtml({ includeFullscreen = false } = {}) {
+    const dark = getTheme() === 'dark';
+    const soundOn = isSoundEnabled();
+    const isFs = Boolean(document.fullscreenElement);
+    return `
+      <button type="button" class="icon-btn" data-toggle-sound aria-label="${soundOn ? 'Mute sounds' : 'Enable sounds'}" title="${soundOn ? 'Mute sounds' : 'Enable sounds'}">
+        ${soundOn ? ICONS.volume('icon-sm') : ICONS.volumeOff('icon-sm')}
+      </button>
+      <button type="button" class="icon-btn" data-toggle-theme aria-label="Toggle color theme" title="${dark ? 'Switch to light mode' : 'Switch to dark mode'}">
+        ${dark ? ICONS.sun('icon-sm') : ICONS.moon('icon-sm')}
+      </button>
+      ${
+        includeFullscreen
+          ? `<button type="button" class="icon-btn hide-mobile" data-toggle-fs aria-label="${isFs ? 'Exit fullscreen' : 'Enter fullscreen'}" title="${isFs ? 'Exit fullscreen' : 'Fullscreen mode'}">
+              ${isFs ? ICONS.minimize('icon-sm') : ICONS.maximize('icon-sm')}
+            </button>`
+          : ''
+      }
+    `;
+  }
+
+  function bindUtilityToggles() {
+    root.querySelectorAll('[data-toggle-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => { toggleTheme(); paint(); });
+    });
+    root.querySelectorAll('[data-toggle-sound]').forEach((btn) => {
+      btn.addEventListener('click', () => { toggleSound(); paint(); });
+    });
+    root.querySelectorAll('[data-toggle-fs]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await toggleFullscreen();
+        paint();
+      });
+    });
   }
 
   function scheduleExamPoll() {
@@ -116,12 +198,28 @@ export function renderStudentPortal(root, ctx) {
     const dup = state.receipt.duplicate;
     const pct = Number(r.percentage || 0);
     const cats = Object.entries(r.categoryBreakdown || {});
+    const local = getLocalIntegrity(r.submissionId, r.rollNumber, r.testId);
+    const sneakUsed = r.sneakOuts != null ? Number(r.sneakOuts) || 0 : local ? Number(local.sneakOuts) || 0 : null;
+    const sneakMax = Number(r.maxSneakOuts || local?.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS);
+    const sneakLeft = sneakUsed != null ? Math.max(0, sneakMax - sneakUsed) : null;
+    const submitReason = r.autoSubmitReason || local?.autoSubmitReason || 'MANUAL';
+    const device = r.device || local?.device || '';
+    const sneakLog = Array.isArray(r.sneakLog) ? r.sneakLog : Array.isArray(local?.sneakLog) ? local.sneakLog : [];
+    const reviewItems = Array.isArray(r.reviewItems) ? r.reviewItems : [];
+    const filteredReview = reviewItems.filter((item) =>
+      state.reviewFilter === 'all' ? true : item.status === state.reviewFilter,
+    );
 
     return `
       <div class="receipt-wrap stack">
-        <button type="button" class="btn-link muted inline-flex items-center gap-1" id="btn-receipt-back">
-          ${ICONS.arrowLeft('icon-sm')} Back to Examinations
-        </button>
+        <div class="flex flex-wrap items-center justify-between gap-2 no-print">
+          <button type="button" class="btn-link muted inline-flex items-center gap-1" id="btn-receipt-back">
+            ${ICONS.arrowLeft('icon-sm')} Back to Examinations
+          </button>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-print-receipt">
+            ${ICONS.printer('icon-sm')} Print / Save PDF
+          </button>
+        </div>
 
         <section class="card card-pad">
           <div class="flex flex-wrap items-start justify-between gap-4" style="padding-bottom:20px;border-bottom:1px solid var(--border);">
@@ -155,6 +253,31 @@ export function renderStudentPortal(root, ctx) {
           </div>
 
           ${
+            sneakUsed != null || submitReason !== 'MANUAL' || device
+              ? `<div class="summary-box grid-3 text-xs mt-5">
+                  <div>
+                    <div class="text-muted">Sneak-Outs</div>
+                    <div class="mono fw-600 tabular mt-1 ${sneakLeft === 0 ? 'st-err' : sneakUsed > 0 ? 'st-warn' : ''}">${sneakUsed != null ? `${sneakUsed}/${sneakMax} (${sneakLeft} left)` : '—'}</div>
+                  </div>
+                  <div>
+                    <div class="text-muted">Submitted Via</div>
+                    <div class="mono mt-1">${esc(submitReason)}</div>
+                  </div>
+                  ${device ? `<div><div class="text-muted">Device</div><div class="mono mt-1">${esc(device)}</div></div>` : ''}
+                </div>`
+              : ''
+          }
+
+          ${
+            sneakLog.length > 0
+              ? `<div class="mt-4">
+                  <h2 class="text-sm fw-600">Sneak-Out Log</h2>
+                  <ol class="sneak-log">${sneakLog.map((t) => `<li class="mono">${esc(t)}</li>`).join('')}</ol>
+                </div>`
+              : ''
+          }
+
+          ${
             cats.length > 0
               ? `
             <div class="mt-5">
@@ -185,6 +308,50 @@ export function renderStudentPortal(root, ctx) {
                 </table>
               </div>
             </div>`
+              : ''
+          }
+
+          ${
+            reviewItems.length > 0
+              ? `<div class="mt-6" style="padding-top:18px;border-top:1px solid var(--border);">
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <h2 class="text-sm fw-600">Question-by-Question Review</h2>
+                    <div class="segmented no-print">
+                      ${[
+                        ['all', `All (${reviewItems.length})`],
+                        ['incorrect', `Wrong (${reviewItems.filter((i) => i.status === 'incorrect').length})`],
+                        ['correct', `Correct (${reviewItems.filter((i) => i.status === 'correct').length})`],
+                        ['unanswered', `Blank (${reviewItems.filter((i) => i.status === 'unanswered').length})`],
+                      ]
+                        .map(
+                          ([val, label]) =>
+                            `<button type="button" class="seg-btn ${state.reviewFilter === val ? 'active' : ''}" data-review-filter="${val}">${label}</button>`,
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                  <div class="review-list">
+                    ${
+                      filteredReview.length === 0
+                        ? `<p class="text-xs text-muted" style="padding:12px 0;">No questions in this filter.</p>`
+                        : filteredReview
+                            .map(
+                              (item) => `<article class="review-card ${esc(item.status)}">
+                                <div class="review-meta">
+                                  <span><strong style="color:var(--text);">Q${item.number}</strong> · ${esc(item.category)}</span>
+                                  <span class="fw-600 ${item.status === 'correct' ? 'st-ok' : item.status === 'incorrect' ? 'st-err' : 'text-muted'}">${item.status === 'correct' ? 'Correct' : item.status === 'incorrect' ? 'Incorrect' : 'Unanswered'}</span>
+                                </div>
+                                <div class="review-stem">${esc(item.stem)}</div>
+                                <div class="review-answers">
+                                  <span>Your answer: <strong class="mono">${item.chosenLabel ? esc(item.chosenLabel) : '—'}</strong></span>
+                                  <span>Correct answer: <strong class="mono st-ok">${item.expectedLabel ? esc(item.expectedLabel) : '—'}</strong></span>
+                                </div>
+                              </article>`,
+                            )
+                            .join('')
+                    }
+                  </div>
+                </div>`
               : ''
           }
 
@@ -286,7 +453,7 @@ export function renderStudentPortal(root, ctx) {
     });
   }
 
-  async function performSubmit() {
+  async function performSubmit(reason = 'MANUAL') {
     const ex = state.active;
     if (!ex || submitLocked) return;
     submitLocked = true;
@@ -307,15 +474,48 @@ export function renderStudentPortal(root, ctx) {
           incorrectCount: graded.incorrectCount,
           unansweredCount: graded.unansweredCount,
           categoryBreakdown: graded.categoryBreakdown,
+          sneakOuts: ex.tabSwitches || 0,
+          maxSneakOuts: ex.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS,
+          autoSubmitReason: reason,
         },
         { token },
       );
       clearAttemptDraft(ex.attempt.attemptId);
       clearExamListeners();
+      const reviewItems = buildReviewItems(ex.bundle.questions, ex.bundle.answerKey, ex.answers);
+      const maxSneak = ex.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS;
+      const sneakUsed = ex.tabSwitches || 0;
+      const sneakLog = Array.isArray(ex.sneakLog) ? [...ex.sneakLog] : [];
+      const receiptBase = res.data.receipt || {};
+      recordLocalIntegrity({
+        submissionId: receiptBase.submissionId || '',
+        rollNumber: student.rollNumber,
+        testId: receiptBase.testId || ex.attempt.testId || '',
+        sneakOuts: sneakUsed,
+        maxSneakOuts: maxSneak,
+        sneakLog,
+        autoSubmitReason: reason,
+        device: deviceInfo,
+      });
+      lockLocalAttempt(ex.scheduleId, student.rollNumber);
+      playSuccess();
       const title = ex.title;
       state.active = null;
+      state.reviewFilter = 'all';
       if (res.data.receipt) {
-        state.receipt = { data: { ...res.data.receipt, testTitle: title }, duplicate: res.data.duplicate };
+        state.receipt = {
+          data: {
+            ...res.data.receipt,
+            testTitle: title,
+            sneakOuts: sneakUsed,
+            maxSneakOuts: maxSneak,
+            sneakLog,
+            autoSubmitReason: reason,
+            device: deviceInfo,
+            reviewItems,
+          },
+          duplicate: res.data.duplicate,
+        };
       }
       paint();
       void loadExams();
@@ -348,14 +548,32 @@ export function renderStudentPortal(root, ctx) {
       }
       if (left <= 0 && !autoSubmitted) {
         autoSubmitted = true;
-        void performSubmit();
+        void performSubmit('TIMER');
       }
     };
     timerId = window.setInterval(updateTimer, 1000);
 
     visHandler = () => {
-      if (document.hidden && state.active) {
-        state.active.tabSwitches += 1;
+      const ex = state.active;
+      if (document.hidden && ex && !submitLocked && !autoSubmitted) {
+        ex.tabSwitches += 1;
+        const stamp = new Date().toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        ex.sneakLog = [...(ex.sneakLog || []), `Sneak-out #${ex.tabSwitches} at ${stamp} IST`];
+        saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked), ex.tabSwitches);
+        playWarn();
+        const max = ex.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS;
+        const remaining = Math.max(0, max - ex.tabSwitches);
+        if (remaining <= 0) {
+          autoSubmitted = true;
+          paint();
+          void performSubmit('SNEAK_OUT_LIMIT');
+          return;
+        }
         paint();
       }
     };
@@ -369,6 +587,20 @@ export function renderStudentPortal(root, ctx) {
     };
     window.addEventListener('beforeunload', unloadHandler);
 
+    fsHandler = () => {
+      if (!disposed && state.active) {
+        const fsBtn = root.querySelector('[data-toggle-fs]');
+        if (fsBtn) {
+          const isFs = Boolean(document.fullscreenElement);
+          fsBtn.innerHTML = isFs ? ICONS.minimize('icon-sm') : ICONS.maximize('icon-sm');
+          fsBtn.setAttribute('aria-label', isFs ? 'Exit fullscreen' : 'Enter fullscreen');
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', fsHandler);
+
+    shortcutCleanup = installShortcutBlocker((msg) => showBlockedToast(msg));
+
     keyHandler = (e) => {
       const ex = state.active;
       if (!ex) return;
@@ -377,9 +609,11 @@ export function renderStudentPortal(root, ctx) {
       if (document.querySelector('#modal-root .modal-backdrop')) return;
       if (e.key === 'ArrowRight' && ex.idx < ex.bundle.questions.length - 1) {
         ex.idx += 1;
+        playClick();
         paint();
       } else if (e.key === 'ArrowLeft' && ex.idx > 0) {
         ex.idx -= 1;
+        playClick();
         paint();
       } else {
         const q = ex.bundle.questions[ex.idx];
@@ -387,6 +621,7 @@ export function renderStudentPortal(root, ctx) {
         if (q.type === 'mcq' && ['a', 'b', 'c', 'd'].includes(l) && q.options[l]) {
           ex.answers[q.number] = l;
           saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+          playClick();
           paint();
         }
       }
@@ -406,6 +641,10 @@ export function renderStudentPortal(root, ctx) {
     const isMarked = ex.marked.has(q.number);
     const options = Object.entries(q.options || {}).sort(([a], [b]) => a.localeCompare(b));
 
+    const maxSneak = ex.maxSneakOuts || CONFIG.MAX_SNEAK_OUTS;
+    const sneakLeft = Math.max(0, maxSneak - ex.tabSwitches);
+    const sneakCls = sneakLeft <= 0 ? 'crit' : sneakLeft === 1 ? 'warn' : '';
+
     root.innerHTML = `
       <div class="portal-shell">
         <header class="exam-header">
@@ -415,6 +654,11 @@ export function renderStudentPortal(root, ctx) {
               <div class="text-xs text-muted truncate tabular">Roll ${esc(student.rollNumber)} · ${answered} of ${questions.length} answered</div>
             </div>
             <div class="flex items-center gap-2 shrink-0">
+              ${utilityTogglesHtml({ includeFullscreen: true })}
+              <div class="sneak-box ${sneakCls}" aria-live="polite" title="Sneak-outs remaining before auto-submit">
+                ${ICONS.alertCircle('icon-sm')}
+                <span id="exam-sneak-left">${sneakLeft} left</span>
+              </div>
               <div class="timer-box ${timerCls}" aria-live="polite">
                 ${ICONS.clock('icon-sm')}
                 <span id="exam-timer-box">${formatDurationSeconds(left)}</span>
@@ -431,7 +675,16 @@ export function renderStudentPortal(root, ctx) {
           <section>
             <div class="stack-sm mb-4">
               ${ex.submitError ? bannerHtml('error', `${esc(ex.submitError)} <button type="button" class="btn-link err" id="btn-retry-submit">Retry now</button>`, { title: 'Submission failed' }) : ''}
-              ${ex.tabSwitches > 0 ? bannerHtml('warning', `Focus left this examination window ${ex.tabSwitches} ${ex.tabSwitches === 1 ? 'time' : 'times'} during this session. Please remain on this tab until you submit.`) : ''}
+              ${
+                ex.tabSwitches > 0
+                  ? bannerHtml(
+                      sneakLeft <= 0 ? 'error' : 'warning',
+                      sneakLeft <= 0
+                        ? `Sneak-out limit reached (${ex.tabSwitches}/${maxSneak}). Submitting your examination automatically…`
+                        : `Sneak-out detected (${ex.tabSwitches}/${maxSneak}) — <strong>${sneakLeft} sneak-out${sneakLeft === 1 ? '' : 's'} left</strong>. Leaving this tab again will bring you closer to auto-submit.`,
+                    )
+                  : ''
+              }
             </div>
 
             <article class="card card-pad">
@@ -506,9 +759,11 @@ export function renderStudentPortal(root, ctx) {
         </nav>
 
         <div id="mobile-drawer-host"></div>
+        ${ex.blockedToast ? `<div class="exam-toast" id="exam-toast" role="status" aria-live="polite">${esc(ex.blockedToast)}</div>` : ''}
       </div>
     `;
 
+    bindUtilityToggles();
     root.querySelector('#btn-header-submit')?.addEventListener('click', openConfirmSubmit);
     root.querySelector('#btn-finish')?.addEventListener('click', openConfirmSubmit);
     root.querySelector('#m-finish')?.addEventListener('click', openConfirmSubmit);
@@ -525,6 +780,7 @@ export function renderStudentPortal(root, ctx) {
     root.querySelector('#btn-clear-ans')?.addEventListener('click', () => {
       delete ex.answers[q.number];
       saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+      playClick();
       paint();
     });
 
@@ -532,6 +788,7 @@ export function renderStudentPortal(root, ctx) {
       btn.addEventListener('click', () => {
         ex.answers[q.number] = btn.dataset.opt;
         saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+        playClick();
         paint();
       });
     });
@@ -551,13 +808,14 @@ export function renderStudentPortal(root, ctx) {
       if (ex.marked.has(q.number)) ex.marked.delete(q.number);
       else ex.marked.add(q.number);
       saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+      playClick();
       paint();
     };
     root.querySelector('#btn-mark')?.addEventListener('click', toggleMark);
     root.querySelector('#m-mark')?.addEventListener('click', toggleMark);
 
-    const prev = () => { if (ex.idx > 0) { ex.idx -= 1; paint(); } };
-    const next = () => { if (ex.idx < questions.length - 1) { ex.idx += 1; paint(); } };
+    const prev = () => { if (ex.idx > 0) { ex.idx -= 1; playClick(); paint(); } };
+    const next = () => { if (ex.idx < questions.length - 1) { ex.idx += 1; playClick(); paint(); } };
     root.querySelector('#btn-prev')?.addEventListener('click', prev);
     root.querySelector('#m-prev')?.addEventListener('click', prev);
     root.querySelector('#btn-next')?.addEventListener('click', next);
@@ -648,7 +906,10 @@ export function renderStudentPortal(root, ctx) {
         <header class="topbar">
           <div class="topbar-inner">
             <span class="brand">${esc(CONFIG.INSTITUTION_NAME)} (${esc(CONFIG.INSTITUTION_SHORT)})</span>
-            <button type="button" class="btn btn-ghost btn-xs" id="btn-lobby-back">Back to Examinations</button>
+            <div class="flex items-center gap-2">
+              ${utilityTogglesHtml()}
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-lobby-back">Back to Examinations</button>
+            </div>
           </div>
         </header>
         <main class="vvmg-lobby">
@@ -672,8 +933,8 @@ export function renderStudentPortal(root, ctx) {
                 <strong class="stat-value tabular">${exam.durationMin} min</strong>
               </div>
               <div class="stat-box">
-                <span class="stat-label">Integrity</span>
-                <strong class="stat-value">Monitored</strong>
+                <span class="stat-label">Max Sneak-Outs</span>
+                <strong class="stat-value tabular">${Number(exam.maxSneakOuts) || CONFIG.MAX_SNEAK_OUTS}</strong>
               </div>
             </div>
 
@@ -684,7 +945,7 @@ export function renderStudentPortal(root, ctx) {
             </div>
 
             <div class="rules-notice">
-              <strong>Integrity Rules:</strong> Do not switch tabs, minimize the browser, or open developer tools. Focus switches are tracked during your examination session.
+              <strong>Integrity Rules:</strong> You have <strong>${Number(exam.maxSneakOuts) || CONFIG.MAX_SNEAK_OUTS} sneak-out(s)</strong> allowed. Switching tabs or minimizing the browser deducts one — at <strong>0 left</strong>, your exam submits automatically.
             </div>
 
             ${state.lobbyError ? bannerHtml('error', esc(state.lobbyError)) : ''}
@@ -694,13 +955,14 @@ export function renderStudentPortal(root, ctx) {
             </button>
 
             <footer class="vvmg-footer">
-              Velammal Vidyalaya Mangadu (VVMG) · Enterprise Assessment Portal
+              Velammal Vidyalaya Mangadu (VVMG) · Enterprise Assessment Portal · <span class="mono">${esc(deviceInfo)}</span>
             </footer>
           </section>
         </main>
       </div>
     `;
 
+    bindUtilityToggles();
     root.querySelector('#btn-logout')?.addEventListener('click', () => void ctx.logout());
     root.querySelector('#btn-lobby-back')?.addEventListener('click', () => {
       state.lobbyExam = null;
@@ -728,7 +990,9 @@ export function renderStudentPortal(root, ctx) {
         const draft = loadAttemptDraft(startRes.data.attemptId);
         state.lobbyExam = null;
         state.lobbyStarting = false;
+        const maxSneakOuts = Number(exam.maxSneakOuts) || CONFIG.MAX_SNEAK_OUTS;
         state.active = {
+          scheduleId: exam.scheduleId,
           title: exam.title || bundle.title,
           attempt: startRes.data,
           bundle,
@@ -738,7 +1002,10 @@ export function renderStudentPortal(root, ctx) {
           scratchpads: {},
           fontScale: 1,
           filter: 'all',
-          tabSwitches: 0,
+          tabSwitches: draft.tabSwitches || 0,
+          maxSneakOuts,
+          sneakLog: [],
+          blockedToast: '',
           submitError: null,
           submitting: false,
         };
@@ -791,26 +1058,29 @@ export function renderStudentPortal(root, ctx) {
           mainArea = `<div class="exam-list">
             ${state.exams
               .map(
-                (exam) => `
+                (exam) => {
+                  const localLocked = exam.state !== 'SUBMITTED' && isLocalAttemptLocked(exam.scheduleId, student.rollNumber);
+                  return `
               <div class="exam-row">
                 <div class="flex-1">
                   <p class="text-xs fw-500 text-muted">
-                    <span class="${statusClass(exam.state)} fw-600">${esc(exam.state)}</span> · <span class="tabular">${exam.durationMin} min</span>${exam.publication?.questionCount ? ` · ${exam.publication.questionCount} questions` : ''}
+                    <span class="${statusClass(localLocked ? 'SUBMITTED' : exam.state)} fw-600">${esc(localLocked ? 'SUBMITTED' : exam.state)}</span> · <span class="tabular">${exam.durationMin} min</span>${exam.publication?.questionCount ? ` · ${exam.publication.questionCount} questions` : ''}
                   </p>
                   <h2 style="font-size:17px;margin-top:4px;">${esc(exam.title)}</h2>
                   <p class="text-xs text-muted tabular mt-1">Window: ${esc(formatIstDateTime(exam.opensAt))} to ${esc(formatIstDateTime(exam.closesAt))}</p>
-                  ${exam.reason && !exam.eligible ? `<p class="text-xs mt-1" style="color:var(--text-secondary);">${esc(exam.reason)}</p>` : ''}
+                  ${localLocked ? `<p class="text-xs mt-1" style="color:var(--text-secondary);">Attempt already submitted on this device — syncing status.</p>` : exam.reason && !exam.eligible ? `<p class="text-xs mt-1" style="color:var(--text-secondary);">${esc(exam.reason)}</p>` : ''}
                 </div>
                 <div class="shrink-0">
                   ${
-                    exam.eligible
-                      ? `<button type="button" class="btn btn-primary" data-open-exam="${esc(exam.scheduleId)}">${ICONS.play('icon-sm')} ${exam.state === 'IN_PROGRESS' ? 'Resume Exam' : 'Review & Start'}</button>`
-                      : exam.state === 'SUBMITTED'
-                        ? `<button type="button" class="btn btn-secondary btn-xs" data-goto-results>View Results</button>`
+                    localLocked || exam.state === 'SUBMITTED'
+                      ? `<button type="button" class="btn btn-secondary btn-xs" data-goto-results>View Results</button>`
+                      : exam.eligible
+                        ? `<button type="button" class="btn btn-primary" data-open-exam="${esc(exam.scheduleId)}">${ICONS.play('icon-sm')} ${exam.state === 'IN_PROGRESS' ? 'Resume Exam' : 'Review & Start'}</button>`
                         : `<span class="text-xs text-muted">Not open</span>`
                   }
                 </div>
-              </div>`,
+              </div>`;
+                },
               )
               .join('')}
           </div>`;
@@ -866,17 +1136,22 @@ export function renderStudentPortal(root, ctx) {
               <button type="button" class="topnav-link ${isExams && !state.receipt ? 'active' : ''}" data-tab="exams">Examinations</button>
               <button type="button" class="topnav-link ${!isExams && !state.receipt ? 'active' : ''}" data-tab="results">My Results</button>
             </nav>
-            <button type="button" class="btn btn-ghost btn-xs" id="btn-logout">${ICONS.logout('icon-sm')} Sign Out</button>
+            <div class="flex items-center gap-2">
+              ${utilityTogglesHtml()}
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-logout">${ICONS.logout('icon-sm')} Sign Out</button>
+            </div>
           </div>
         </header>
         <main class="portal-main">${bodyContent}</main>
       </div>
     `;
 
+    bindUtilityToggles();
     root.querySelector('#btn-logout')?.addEventListener('click', () => void ctx.logout());
     root.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.receipt = null;
+        state.reviewFilter = 'all';
         state.tab = btn.dataset.tab;
         if (state.tab === 'results') void loadResults();
         else paint();
@@ -889,8 +1164,18 @@ export function renderStudentPortal(root, ctx) {
     root.querySelector('#btn-empty-check')?.addEventListener('click', () => void loadExams());
     root.querySelector('#btn-receipt-back')?.addEventListener('click', () => {
       state.receipt = null;
+      state.reviewFilter = 'all';
       state.tab = 'exams';
       paint();
+    });
+    root.querySelector('#btn-print-receipt')?.addEventListener('click', () => {
+      try { window.print(); } catch { /* ignore */ }
+    });
+    root.querySelectorAll('[data-review-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.reviewFilter = btn.dataset.reviewFilter;
+        paint();
+      });
     });
     root.querySelectorAll('[data-goto-results]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -908,6 +1193,7 @@ export function renderStudentPortal(root, ctx) {
       btn.addEventListener('click', () => {
         const found = state.results.find((r) => r.submissionId === btn.dataset.openReceipt);
         if (found) {
+          state.reviewFilter = 'all';
           state.receipt = { data: found, duplicate: false };
           paint();
         }

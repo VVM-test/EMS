@@ -20,7 +20,7 @@
 /* 01. APPLICATION CONFIGURATION */
 const CFG = Object.freeze({
   APP_NAME: 'VVM Enterprise LMS',
-  VERSION: '1.2.0',
+  VERSION: '1.2.1',
   SCHEMA_VERSION: 1,
   TZ: 'Asia/Kolkata',
   IST_OFFSET: '+05:30',
@@ -74,8 +74,9 @@ const SHEETS = Object.freeze({
   Submissions: {
     headers: ['submissionId', 'attemptId', 'testId', 'publicationId', 'studentId', 'rollNumber', 'studentName',
       'submittedAt', 'score', 'totalMarks', 'percentage', 'correctCount', 'incorrectCount', 'unansweredCount',
-      'timeTaken', 'gradingSource', 'verificationStatus', 'submissionStatus', 'categoryBreakdown'],
-    text: [1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19]
+      'timeTaken', 'gradingSource', 'verificationStatus', 'submissionStatus', 'categoryBreakdown',
+      'sneakOuts', 'maxSneakOuts', 'autoSubmitReason'],
+    text: [1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 22]
   },
   Audit: {
     headers: ['timestamp', 'actorType', 'actorId', 'action', 'target', 'outcome', 'detail'],
@@ -318,12 +319,17 @@ const Ledger = {
   sheet(name) {
     const ss = Ledger.ss();
     let sh = ss.getSheetByName(name);
+    const def = SHEETS[name];
     if (!sh) {
-      const def = SHEETS[name];
       sh = ss.insertSheet(name);
       sh.getRange(1, 1, 1, def.headers.length).setValues([def.headers]).setFontWeight('bold');
       sh.setFrozenRows(1);
       def.text.forEach(function (c) { sh.getRange(2, c, Math.max(1, sh.getMaxRows() - 1), 1).setNumberFormat('@'); });
+    } else if (def && sh.getLastColumn() < def.headers.length) {
+      const existing = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+      def.headers.forEach(function (h, i) {
+        if (existing[i] !== h) sh.getRange(1, i + 1).setValue(h).setFontWeight('bold');
+      });
     }
     return sh;
   },
@@ -366,7 +372,10 @@ const Ledger = {
       score: Number(r.score), totalMarks: Number(r.totalMarks), percentage: Number(r.percentage), correctCount: Number(r.correctCount),
       incorrectCount: Number(r.incorrectCount), unansweredCount: Number(r.unansweredCount), timeTaken: Number(r.timeTaken),
       gradingSource: String(r.gradingSource), verificationStatus: String(r.verificationStatus), submissionStatus: String(r.submissionStatus),
-      categoryBreakdown: cats
+      categoryBreakdown: cats,
+      sneakOuts: (r.sneakOuts === '' || r.sneakOuts === undefined || r.sneakOuts === null) ? null : Number(r.sneakOuts),
+      maxSneakOuts: (r.maxSneakOuts === '' || r.maxSneakOuts === undefined || r.maxSneakOuts === null) ? 3 : Number(r.maxSneakOuts),
+      autoSubmitReason: r.autoSubmitReason ? String(r.autoSubmitReason) : 'MANUAL'
     };
   }
 };
@@ -1412,10 +1421,14 @@ const Submissions = {
         throw new ApiError('ATTEMPT_EXPIRED', 'The submission window has closed.', 403);
       }
       const stu = Students.find(a.studentId);
+      const maxSneak = d.maxSneakOuts !== undefined ? V.int(d.maxSneakOuts, 'maxSneakOuts', 1, 100) : 3;
+      const sneakOuts = d.sneakOuts !== undefined ? V.int(d.sneakOuts, 'sneakOuts', 0, 100) : 0;
+      const submitReason = (d.autoSubmitReason && ['MANUAL', 'TIMER', 'SNEAK_OUT_LIMIT'].indexOf(String(d.autoSubmitReason)) >= 0) ? String(d.autoSubmitReason) : 'MANUAL';
       const row = { submissionId: U.shortId('SUB'), attemptId: attemptId, testId: a.testId, publicationId: a.publicationId, studentId: a.studentId, rollNumber: a.rollNumber, studentName: stu ? stu.name : '',
         submittedAt: new Date(now).toISOString(), score: score, totalMarks: total, percentage: Math.round(score * 1000 / total) / 10, correctCount: correct, incorrectCount: wrong, unansweredCount: blank,
         timeTaken: Math.max(0, Math.round((now - Date.parse(a.startedAt)) / 1000)), gradingSource: 'client', verificationStatus: 'unverified',
-        submissionStatus: late > CFG.SUBMIT_GRACE_S ? 'LATE' : 'ACCEPTED', categoryBreakdown: JSON.stringify(cats) };
+        submissionStatus: late > CFG.SUBMIT_GRACE_S ? 'LATE' : 'ACCEPTED', categoryBreakdown: JSON.stringify(cats),
+        sneakOuts: sneakOuts, maxSneakOuts: maxSneak, autoSubmitReason: submitReason };
       Ledger.append(row);                                   // ledger first: an accepted result is never lost
       Store.mutate('attempts', function (data) {
         const y = data.attempts.filter(function (x) { return x.attemptId === attemptId; })[0];
@@ -1433,7 +1446,8 @@ const Submissions = {
   studentView(r) {
     return { submissionId: r.submissionId, testId: r.testId, studentName: r.studentName, rollNumber: r.rollNumber, submittedAt: r.submittedAt, score: r.score, totalMarks: r.totalMarks,
       percentage: r.percentage, correctCount: r.correctCount, incorrectCount: r.incorrectCount, unansweredCount: r.unansweredCount, categoryBreakdown: r.categoryBreakdown,
-      submissionStatus: r.submissionStatus, gradingSource: r.gradingSource, verificationStatus: r.verificationStatus };
+      submissionStatus: r.submissionStatus, gradingSource: r.gradingSource, verificationStatus: r.verificationStatus,
+      sneakOuts: r.sneakOuts, maxSneakOuts: r.maxSneakOuts, autoSubmitReason: r.autoSubmitReason };
   },
   myResults(ctx) {
     const titles = {}; Store.read('tests').tests.forEach(function (t) { titles[t.testId] = t.title; });
@@ -1532,7 +1546,8 @@ const Discord = {
   submissionEmbed(r) {
     return { title: 'Examination submitted', color: r.percentage >= 40 ? 0x059669 : 0xd97706,
       fields: [{ name: 'Student', value: r.studentName + ' (' + r.rollNumber + ')', inline: true }, { name: 'Score', value: r.score + '/' + r.totalMarks + ' (' + r.percentage + '%)', inline: true },
-        { name: 'Status', value: r.submissionStatus + ' / ' + r.verificationStatus + ' (client graded)', inline: true }], timestamp: r.submittedAt };
+        { name: 'Sneak-Outs', value: r.sneakOuts != null ? (r.sneakOuts + '/' + (r.maxSneakOuts || 3) + ' (' + Math.max(0, (r.maxSneakOuts || 3) - r.sneakOuts) + ' left)') : '—', inline: true },
+        { name: 'Status', value: r.submissionStatus + ' / ' + r.verificationStatus + (r.autoSubmitReason && r.autoSubmitReason !== 'MANUAL' ? ' · ' + r.autoSubmitReason : ''), inline: true }], timestamp: r.submittedAt };
   },
   post(url, payload) {
     let last = 'unknown';

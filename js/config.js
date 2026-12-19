@@ -12,7 +12,7 @@ export const CONFIG = Object.freeze({
 
   // Single centralized backend endpoint
   GAS_API_URL:
-    'https://script.google.com/macros/s/AKfycbynItTjf8gXEeY9GT6hKUufGsplm5zI_CYsvmrQ87aLA5I-aDuMxKPsQ42AXmBKZnoa/exec',
+    'https://script.google.com/macros/s/AKfycbwx-Ws5aH0oSefjxyic7aJKy8GXdejYUEgDxYPizSNThi8f-sGnhIjs1G_6xj_c8XGs/exec',
 
   // Public read-only fallback base URL (server publication.baseUrl takes precedence)
   DEFAULT_PAGES_BASE_URL: 'https://vvm-test.github.io/DB-en/',
@@ -24,4 +24,5 @@ export const CONFIG = Object.freeze({
   REQUEST_TIMEOUT_MS: 30000,
   TIMEZONE: 'Asia/Kolkata',
   IMPORT_CHUNK_SIZE: 30,
+  MAX_SNEAK_OUTS: 3,
 });

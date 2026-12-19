@@ -1,3 +1,4 @@
+import { initTheme } from './extras.js';
 import { gasCall, gasPing, GasApiError, setAuthExpiredHandler } from './gas-client.js';
 import { clearSession, loadSession, saveSession } from './storage.js';
 import { closeModal } from './ui.js';
@@ -113,6 +114,7 @@ function render() {
 }
 
 // Boot
+initTheme();
 render();
 void refreshBackend();
 
