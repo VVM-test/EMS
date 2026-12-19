@@ -30,8 +30,10 @@ export function mountSchedules(container, { token }) {
   function openForm(target = null) {
     const defTest = target?.testId || s.validatedTests[0]?.testId || '';
     const defDur = target?.durationMin || s.validatedTests[0]?.validation?.summary?.durationMin || 60;
-    const defOpen = target ? toIstDatetimeLocal(target.opensAt) : '';
-    const defClose = target ? toIstDatetimeLocal(target.closesAt) : '';
+    const nowIso = new Date().toISOString();
+    const twoHrsIso = new Date(Date.now() + 2 * 3600000).toISOString();
+    const defOpen = target ? toIstDatetimeLocal(target.opensAt) : toIstDatetimeLocal(nowIso);
+    const defClose = target ? toIstDatetimeLocal(target.closesAt) : toIstDatetimeLocal(twoHrsIso);
 
     openModal({
       title: target ? `Reschedule ${target.scheduleId}` : 'Schedule Examination',
@@ -82,6 +84,7 @@ export function mountSchedules(container, { token }) {
               s.notice = 'Examination schedule created.';
             }
             close();
+            await syncNow(true);
             void load();
           } catch (err) {
             s.error = err instanceof Error ? err.message : 'Could not save schedule.';
@@ -93,11 +96,32 @@ export function mountSchedules(container, { token }) {
     });
   }
 
+  async function syncNow(silent = false) {
+    if (!silent) { s.busy = 'sync'; s.error = null; s.notice = null; paint(); }
+    try {
+      await gasCall('admin/schedules', { op: 'sync' }, { token });
+      if (!silent) {
+        s.notice = 'Scheduler synced — due exams are published, linked, and checked for student visibility.';
+        await load();
+      }
+    } catch (err) {
+      const isBadOp = err && err.code === 'BAD_OP';
+      if (!silent) {
+        s.error = isBadOp
+          ? 'Automatic sync requires the small Code.gs update (add op: "sync" to Schedules.handle). For now, run triggerTick() in Apps Script.'
+          : err instanceof Error ? err.message : 'Sync failed.';
+      }
+    } finally {
+      if (!silent) { s.busy = null; paint(); }
+    }
+  }
+
   async function runOp(scheduleId, op, extra = {}) {
     s.busy = scheduleId; s.error = null; s.notice = null; paint();
     try {
       await gasCall('admin/schedules', { op, scheduleId, ...extra }, { token });
       s.notice = `Updated schedule ${scheduleId}.`;
+      if (op === 'setEnabled' && extra.enabled) await syncNow(true);
       void load();
     } catch (err) {
       s.error = err instanceof Error ? err.message : 'Schedule update failed.';
@@ -128,8 +152,9 @@ export function mountSchedules(container, { token }) {
   function paint() {
     const header = pageHeaderHtml({
       title: 'Examination Scheduler',
-      description: 'Manage opening windows, durations, automated publishing lead time, and lifecycle transitions (IST).',
+      description: 'Schedule any validated test at any time (IST). Multiple tests can run simultaneously with no one-test-per-day limit.',
       actionsHtml: `
+        <button type="button" class="btn btn-secondary btn-xs" id="sch-sync" ${s.busy ? 'disabled' : ''}>${ICONS.checkCircle('icon-sm')} ${s.busy === 'sync' ? 'Syncing…' : 'Sync & Publish Now'}</button>
         <button type="button" class="btn btn-secondary btn-xs" id="sch-refresh">${ICONS.refresh(s.loading ? 'icon-sm spin' : 'icon-sm')} Refresh</button>
         <button type="button" class="btn btn-primary btn-xs" id="sch-new">${ICONS.plus('icon-sm')} Schedule Exam</button>
       `,
@@ -152,7 +177,7 @@ export function mountSchedules(container, { token }) {
         'No schedules in this view',
         s.validatedTests.length === 0 && s.draftCount > 0
           ? `You have ${s.draftCount} DRAFT test(s) in Test Workspace. Validate a test with 0 errors so it appears in the Scheduler.`
-          : 'Only validated tests can be scheduled. DB-en holds one published test at a time, so schedules cannot overlap.',
+          : 'Schedule any validated test for any time window — multiple tests can run concurrently.',
       );
     } else {
       table = `<div class="table-wrap"><div class="table-scroll"><table class="data-table">
@@ -163,7 +188,7 @@ export function mountSchedules(container, { token }) {
               (x) => `<tr>
                 <td>
                   <div class="fw-500">${esc(x.testTitle)}</div>
-                  <div class="mono text-xs text-muted">${esc(x.scheduleId)} · ${x.enabled ? 'Enabled' : 'Disabled'}</div>
+                  <div class="mono text-xs text-muted">${esc(x.scheduleId)} · ${x.enabled ? 'Enabled' : 'Disabled'}${x.publicationId ? ` · ${esc(x.publicationId)}` : ''}</div>
                   ${x.lastError ? `<div class="text-xs st-err mt-1">${esc(x.lastError)}</div>` : ''}
                 </td>
                 <td class="text-xs tabular" style="white-space:nowrap;"><div>${esc(x.opensAtIst)}</div><div class="text-muted">to ${esc(x.closesAtIst)}</div></td>
@@ -171,6 +196,7 @@ export function mountSchedules(container, { token }) {
                 <td class="text-xs fw-600 ${statusClass(x.status)}">${esc(x.status)}</td>
                 <td class="text-right" style="white-space:nowrap;">
                   <div class="inline-flex items-center gap-3">
+                    ${['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].includes(x.status) ? `<button type="button" class="btn-link ok" data-op="publishNow" data-id="${esc(x.scheduleId)}">Publish Now</button>` : ''}
                     ${['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].includes(x.status) ? `<button type="button" class="btn-link" data-edit="${esc(x.scheduleId)}">Edit</button>` : ''}
                     ${['SCHEDULED', 'PUBLISHED', 'AVAILABLE'].includes(x.status) ? `<button type="button" class="btn-link muted" data-toggle="${esc(x.scheduleId)}" data-en="${!x.enabled}">${x.enabled ? 'Disable' : 'Enable'}</button>` : ''}
                     ${x.status === 'AVAILABLE' ? `<button type="button" class="btn-link warn" data-op="closeNow" data-id="${esc(x.scheduleId)}">Close Now</button>` : ''}
@@ -208,6 +234,7 @@ export function mountSchedules(container, { token }) {
             );
 
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${readyHint}<div class="stack-sm">${tabs}${table}</div></div>`;
+    container.querySelector('#sch-sync')?.addEventListener('click', () => void syncNow(false));
     container.querySelector('#sch-refresh')?.addEventListener('click', () => void load());
     container.querySelector('#sch-new')?.addEventListener('click', () => openForm(null));
     container.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { s.view = b.dataset.view; void load(); }));

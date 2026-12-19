@@ -25,6 +25,9 @@ export function renderStudentPortal(root, ctx) {
     loadingResults: false,
     error: null,
     receipt: null, // { data, duplicate }
+    lobbyExam: null,
+    lobbyError: '',
+    lobbyStarting: false,
     active: null,  // { title, attempt, bundle, idx, answers, marked, scratchpads, fontScale, filter, tabSwitches, submitError, submitting }
   };
 
@@ -32,32 +35,59 @@ export function renderStudentPortal(root, ctx) {
   let keyHandler = null;
   let visHandler = null;
   let unloadHandler = null;
+  let pollTimer = null;
   let autoSubmitted = false;
   let submitLocked = false;
   let disposed = false;
 
+  function clearPollTimer() {
+    if (pollTimer) { window.clearTimeout(pollTimer); pollTimer = null; }
+  }
+
   function clearExamListeners() {
+    clearPollTimer();
     if (timerId) { window.clearInterval(timerId); timerId = null; }
     if (keyHandler) { window.removeEventListener('keydown', keyHandler); keyHandler = null; }
     if (visHandler) { document.removeEventListener('visibilitychange', visHandler); visHandler = null; }
     if (unloadHandler) { window.removeEventListener('beforeunload', unloadHandler); unloadHandler = null; }
   }
 
-  async function loadExams() {
-    state.loadingExams = true;
-    state.error = null;
-    if (!state.active) paint();
+  function scheduleExamPoll() {
+    clearPollTimer();
+    if (disposed || state.active || state.lobbyExam || state.tab !== 'exams') return;
+    const now = Date.now();
+    const needsPoll = state.exams.some((ex) => {
+      if (ex.state === 'PREPARING') return true;
+      if (ex.state === 'UPCOMING') {
+        const opens = Date.parse(ex.opensAt);
+        return !Number.isNaN(opens) && opens - now <= 5 * 60000 && opens - now > -60000;
+      }
+      return false;
+    });
+    if (!needsPoll) return;
+    pollTimer = window.setTimeout(() => {
+      void loadExams(true);
+    }, 15000);
+  }
+
+  async function loadExams(silent = false) {
+    if (!silent) {
+      state.loadingExams = true;
+      state.error = null;
+      if (!state.active) paint();
+    }
     try {
       const res = await gasCall('student/examinations', {}, { token });
       if (disposed) return;
       state.exams = res.data.exams || [];
     } catch (err) {
       if (disposed) return;
-      state.error = err instanceof Error ? err.message : 'Could not load examinations.';
+      if (!silent) state.error = err instanceof Error ? err.message : 'Could not load examinations.';
     } finally {
       if (!disposed) {
         state.loadingExams = false;
         if (!state.active) paint();
+        scheduleExamPoll();
       }
     }
   }
@@ -597,80 +627,128 @@ export function renderStudentPortal(root, ctx) {
   }
 
   function openInstructions(exam) {
-    let startError = '';
-    let starting = false;
+    state.lobbyExam = exam;
+    state.lobbyError = '';
+    state.lobbyStarting = false;
+    paint();
+  }
 
-    const renderBody = () => `
-      <div class="summary-box grid-2 text-sm">
-        <div><div class="text-xs text-muted">Duration</div><div class="mono fw-600 tabular mt-1">${exam.durationMin} minutes</div></div>
-        <div><div class="text-xs text-muted">Questions</div><div class="mono fw-600 tabular mt-1">${exam.publication?.questionCount ?? '—'}</div></div>
-        <div style="grid-column:1/-1;"><div class="text-xs text-muted">Window closes (IST)</div><div class="fw-500 tabular mt-1">${esc(formatIstDateTime(exam.closesAt))}</div></div>
-      </div>
-      <div class="mt-4 text-sm" style="line-height:1.6;">
-        <p class="fw-600">Instructions</p>
-        <p class="mt-1" style="color:var(--text-secondary);">${esc(exam.instructions)}</p>
-        <ul class="mt-2 text-muted" style="padding-left:20px;">
-          <li>Your countdown timer is anchored to the server deadline.</li>
-          <li>Published test files are SHA-256 verified before loading.</li>
-          <li>Submit before the timer expires to ensure acceptance.</li>
-        </ul>
-      </div>
-      ${startError ? `<div class="mt-4">${bannerHtml('error', esc(startError))}</div>` : ''}
-      <div class="modal-foot">
-        <button type="button" class="btn btn-secondary" data-close-inst ${starting ? 'disabled' : ''}>Cancel</button>
-        <button type="button" class="btn btn-primary" id="btn-launch-exam" ${starting ? 'disabled' : ''}>
-          ${starting ? 'Verifying & Starting…' : exam.state === 'IN_PROGRESS' ? 'Resume Attempt' : 'Start Examination'}
-        </button>
+  function paintLobby() {
+    const exam = state.lobbyExam;
+    const strategy = [
+      'Read each question carefully before selecting your option or typing your answer.',
+      'Your countdown timer is anchored to the server deadline and runs continuously.',
+      'Use Mark for Review and the Question Palette to revisit tricky questions before submitting.',
+      'Your answers are auto-saved on this device during the attempt.',
+      'Click Submit Examination once finished — the test also auto-submits when time reaches 00:00.',
+    ];
+
+    root.innerHTML = `
+      <div class="portal-shell">
+        <header class="topbar">
+          <div class="topbar-inner">
+            <span class="brand">${esc(CONFIG.INSTITUTION_NAME)} (${esc(CONFIG.INSTITUTION_SHORT)})</span>
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-lobby-back">Back to Examinations</button>
+          </div>
+        </header>
+        <main class="vvmg-lobby">
+          <section class="card card-pad stack">
+            <div class="vvmg-lobby-head">
+              <div>
+                <span class="brand-badge">Ready to Begin</span>
+                <h1 class="vvmg-lobby-title">${esc(exam.title)}</h1>
+                <p class="text-sm text-muted mt-1">${esc(student.name)} · Roll ${esc(student.rollNumber)} · Closes ${esc(formatIstDateTime(exam.closesAt))} IST</p>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-logout">${ICONS.logout('icon-sm')} Sign Out</button>
+            </div>
+
+            <div class="stats-grid">
+              <div class="stat-box">
+                <span class="stat-label">Questions</span>
+                <strong class="stat-value tabular">${exam.publication?.questionCount ?? '—'}</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Time Limit</span>
+                <strong class="stat-value tabular">${exam.durationMin} min</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Integrity</span>
+                <strong class="stat-value">Monitored</strong>
+              </div>
+            </div>
+
+            <div class="strategy-box">
+              <h2>Exam Strategy &amp; Instructions</h2>
+              ${exam.instructions ? `<p class="text-sm mt-2" style="color:var(--text-secondary);line-height:1.55;">${esc(exam.instructions)}</p>` : ''}
+              <ol class="strategy-list">${strategy.map((line) => `<li>${esc(line)}</li>`).join('')}</ol>
+            </div>
+
+            <div class="rules-notice">
+              <strong>Integrity Rules:</strong> Do not switch tabs, minimize the browser, or open developer tools. Focus switches are tracked during your examination session.
+            </div>
+
+            ${state.lobbyError ? bannerHtml('error', esc(state.lobbyError)) : ''}
+
+            <button type="button" class="btn btn-primary btn-lg btn-block" id="btn-launch-exam" ${state.lobbyStarting ? 'disabled' : ''}>
+              ${state.lobbyStarting ? 'Verifying & Starting…' : exam.state === 'IN_PROGRESS' ? 'Resume Examination' : 'Start Examination'}
+            </button>
+
+            <footer class="vvmg-footer">
+              Velammal Vidyalaya Mangadu (VVMG) · Enterprise Assessment Portal
+            </footer>
+          </section>
+        </main>
       </div>
     `;
 
-    openModal({
-      title: exam.title,
-      description: 'Read the instructions carefully before starting your server-timed attempt.',
-      bodyHtml: renderBody(),
-      onMount(mRoot, close) {
-        const bind = () => {
-          mRoot.querySelector('[data-close-inst]')?.addEventListener('click', close);
-          mRoot.querySelector('#btn-launch-exam')?.addEventListener('click', async () => {
-            starting = true;
-            startError = '';
-            mRoot.querySelector('.modal-body').innerHTML = renderBody();
-            bind();
-            try {
-              const startRes = await gasCall(
-                'student/examinations/start',
-                { scheduleId: exam.scheduleId },
-                { token },
-              );
-              const bundle = await fetchAndVerifyExamBundle(startRes.data.publication);
-              const draft = loadAttemptDraft(startRes.data.attemptId);
-              close();
-              state.active = {
-                title: exam.title || bundle.title,
-                attempt: startRes.data,
-                bundle,
-                idx: 0,
-                answers: draft.answers,
-                marked: new Set(draft.marked),
-                scratchpads: {},
-                fontScale: 1,
-                filter: 'all',
-                tabSwitches: 0,
-                submitError: null,
-                submitting: false,
-              };
-              startExamListeners();
-              paint();
-            } catch (err) {
-              starting = false;
-              startError = err instanceof Error ? err.message : 'Could not start examination.';
-              mRoot.querySelector('.modal-body').innerHTML = renderBody();
-              bind();
-            }
-          });
+    root.querySelector('#btn-logout')?.addEventListener('click', () => void ctx.logout());
+    root.querySelector('#btn-lobby-back')?.addEventListener('click', () => {
+      state.lobbyExam = null;
+      state.lobbyError = '';
+      paint();
+    });
+    root.querySelector('#btn-launch-exam')?.addEventListener('click', async () => {
+      state.lobbyStarting = true;
+      state.lobbyError = '';
+      paint();
+      try {
+        const startRes = await gasCall(
+          'student/examinations/start',
+          { scheduleId: exam.scheduleId },
+          { token },
+        );
+        const bundle = await fetchAndVerifyExamBundle(startRes.data.publication, {
+          token,
+          attemptId: startRes.data.attemptId,
+          fetchBundle: async (attemptId, tok) => {
+            const br = await gasCall('student/examinations/bundle', { attemptId }, { token: tok });
+            return br.data;
+          },
+        });
+        const draft = loadAttemptDraft(startRes.data.attemptId);
+        state.lobbyExam = null;
+        state.lobbyStarting = false;
+        state.active = {
+          title: exam.title || bundle.title,
+          attempt: startRes.data,
+          bundle,
+          idx: 0,
+          answers: draft.answers,
+          marked: new Set(draft.marked),
+          scratchpads: {},
+          fontScale: 1,
+          filter: 'all',
+          tabSwitches: 0,
+          submitError: null,
+          submitting: false,
         };
-        bind();
-      },
+        startExamListeners();
+        paint();
+      } catch (err) {
+        state.lobbyStarting = false;
+        state.lobbyError = err instanceof Error ? err.message : 'Could not start examination.';
+        paint();
+      }
     });
   }
 
@@ -678,6 +756,10 @@ export function renderStudentPortal(root, ctx) {
     if (disposed) return;
     if (state.active) {
       paintExamWorkspace();
+      return;
+    }
+    if (state.lobbyExam) {
+      paintLobby();
       return;
     }
 

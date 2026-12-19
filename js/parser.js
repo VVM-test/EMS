@@ -176,26 +176,47 @@ export async function sha256Hex(content) {
     .join('');
 }
 
-export async function fetchAndVerifyExamBundle(pub) {
-  const base = pub.baseUrl.endsWith('/') ? pub.baseUrl : `${pub.baseUrl}/`;
-  const cb = `?cb=${Date.now()}`;
+export async function fetchAndVerifyExamBundle(pub, opts = {}) {
+  let qRaw = '';
+  let aRaw = '';
+  let loadedFromServer = false;
 
-  const [qRes, aRes] = await Promise.all([
-    fetch(`${base}questions.txt${cb}`, { cache: 'no-store' }),
-    fetch(`${base}answers.txt${cb}`, { cache: 'no-store' }),
-  ]);
-
-  if (!qRes.ok || !aRes.ok) {
-    throw new Error('Could not load published examination files from the repository.');
+  if (opts.token && opts.attemptId && pub.hasDriveBundle !== false && typeof opts.fetchBundle === 'function') {
+    try {
+      const bundle = await opts.fetchBundle(opts.attemptId, opts.token);
+      if (bundle && bundle.questionsText && bundle.answersText) {
+        qRaw = bundle.questionsText;
+        aRaw = bundle.answersText;
+        loadedFromServer = true;
+      }
+    } catch (err) {
+      if (pub.hasDriveBundle === true && err?.code !== 'UNKNOWN_ACTION') {
+        throw err;
+      }
+    }
   }
 
-  const [qRaw, aRaw] = await Promise.all([qRes.text(), aRes.text()]);
+  if (!loadedFromServer) {
+    const base = pub.baseUrl.endsWith('/') ? pub.baseUrl : `${pub.baseUrl}/`;
+    const cb = `?cb=${Date.now()}`;
+
+    const [qRes, aRes] = await Promise.all([
+      fetch(`${base}questions.txt${cb}`, { cache: 'no-store' }),
+      fetch(`${base}answers.txt${cb}`, { cache: 'no-store' }),
+    ]);
+
+    if (!qRes.ok || !aRes.ok) {
+      throw new Error('Could not load published examination files.');
+    }
+    [qRaw, aRaw] = await Promise.all([qRes.text(), aRes.text()]);
+  }
+
   const [qNorm, aNorm] = [normalizeText(qRaw), normalizeText(aRaw)];
   const [qHash, aHash] = await Promise.all([sha256Hex(qNorm), sha256Hex(aNorm)]);
 
   if (qHash !== pub.questionsSha256 || aHash !== pub.answersSha256) {
     throw new Error(
-      'Integrity check failed: published exam files do not match server verification hashes. Please try again in a minute.',
+      'Integrity check failed: examination files do not match server verification hashes. Please try again in a moment.',
     );
   }
 

@@ -385,6 +385,7 @@ export function mountTests(container, { token, navigate }) {
         s.busy = `pub-${id}`; s.error = null; s.notice = null; paint();
         try {
           const res = await gasCall('admin/tests/publish', { op: 'publish', testId: id }, { token });
+          try { await gasCall('admin/schedules', { op: 'sync' }, { token }); } catch { /* ignore if backend predates op:'sync' */ }
           s.notice = `Published ${res.data.publication.publicationId} (commit ${res.data.publication.commitSha?.slice(0, 7) || 'verified'}). ${res.data.note}`;
           void load();
         } catch (err) {
