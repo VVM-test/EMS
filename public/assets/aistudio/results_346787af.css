@@ -1,0 +1,124 @@
+/* Results Screen, Score Ring, Confetti & Teacher Dashboard Modals */
+
+.results-card {
+  position: relative;
+  overflow: hidden;
+  border-top: 5px solid var(--success);
+}
+
+.results-header { text-align: center; margin-bottom: 18px; }
+
+.score-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 16px;
+  flex-wrap: wrap;
+  background: var(--grad-header);
+  color: #ffffff;
+  border-radius: 16px;
+  padding: 20px;
+  text-align: center;
+  margin-bottom: 18px;
+  box-shadow: 0 12px 28px rgba(49, 46, 129, 0.28);
+}
+
+.score-ring-wrap {
+  position: relative;
+  width: 110px;
+  height: 110px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.score-ring-svg { transform: rotate(-90deg); width: 110px; height: 110px; }
+.score-ring-bg { fill: none; stroke: rgba(255, 255, 255, 0.2); stroke-width: 10; }
+.score-ring-fill {
+  fill: none;
+  stroke: #34d399;
+  stroke-width: 10;
+  stroke-linecap: round;
+  stroke-dasharray: 283;
+  stroke-dashoffset: 283;
+  transition: stroke-dashoffset 1s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.score-ring-text { position: absolute; font-size: 1.3rem; font-weight: 800; }
+
+.score-label { display: block; font-size: 0.8rem; opacity: 0.88; text-transform: uppercase; letter-spacing: 0.05em; }
+.score-big { font-size: 2rem; }
+.results-stats { grid-template-columns: repeat(2, 1fr); }
+
+.category-summary-box { margin-bottom: 16px; }
+.category-summary-box h2 { font-size: 1rem; margin-bottom: 8px; }
+
+.category-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.category-row { display: flex; flex-direction: column; gap: 6px; padding: 11px 14px; background: var(--surface); font-size: 0.95rem; }
+.category-row-top { display: flex; justify-content: space-between; }
+.category-bar-track { width: 100%; height: 6px; background: var(--border-light); border-radius: 999px; overflow: hidden; }
+.category-bar-fill { height: 100%; background: var(--grad-primary); border-radius: 999px; transition: width 0.8s cubic-bezier(0.16, 1, 0.3, 1); }
+.category-row + .category-row { border-top: 1px solid var(--border-light); }
+
+.discord-status-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-light);
+  padding: 12px 14px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+}
+
+.discord-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
+.status-pill { padding: 4px 11px; border-radius: 999px; font-size: 0.82rem; font-weight: 700; }
+.pill-pending { background: var(--warning-soft); color: #92400e; }
+.pill-success { background: var(--success-soft); color: #065f46; }
+.pill-danger { background: var(--danger-soft); color: #991b1b; }
+
+.results-footer-note { font-size: 0.88rem; color: var(--text-secondary); text-align: center; margin-bottom: 16px; }
+
+/* Modals & Teacher Dashboard */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(5px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 90vh;
+  overflow-y: auto;
+  animation: modalZoomIn 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.teacher-modal-card { max-width: 780px; }
+.modal-header, .section-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+.modal-actions, .inline-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+.inline-form { display: flex; gap: 8px; margin-bottom: 10px; }
+.teacher-section { border-top: 1px solid var(--border-light); padding-top: 16px; margin-top: 16px; }
+.field-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.field-group label { font-weight: 600; font-size: 0.92rem; }
+.two-col, .three-col { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 10px; }
+.preview-box { background: var(--brand-violet-soft); border: 1px solid var(--border); padding: 12px; border-radius: 10px; margin-top: 10px; font-size: 0.92rem; }
+.roster-list { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.roster-item { display: flex; justify-content: space-between; align-items: center; background: var(--surface-muted); border: 1px solid var(--border-light); padding: 8px 12px; border-radius: 10px; }
+.btn-icon-remove { background: none; border: none; color: var(--danger); font-size: 1.25rem; cursor: pointer; padding: 0 6px; }
+

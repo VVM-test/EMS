@@ -1,0 +1,124 @@
+/* Mobile-only redesign (phones, < 768px): bright, chunky, game-like. Light theme only.
+   Desktop styles are untouched. */
+@media (max-width: 767px) {
+  :root {
+    --m-bg: #f3f0ff;
+    --m-card: #ffffff;
+    --m-ink: #1b1740;
+    --m-muted: #6b6a8f;
+    --m-line: #e3def8;
+    --m-soft: #f1edff;
+    --m-purple: #7c4dff;
+    --m-purple-deep: #5a32d6;
+    --m-green: #22c55e;
+    --m-green-deep: #15803d;
+    --m-amber: #f59e0b;
+    --m-red: #f43f5e;
+    --m-red-deep: #be123c;
+  }
+
+  body { background: var(--m-bg); color: var(--m-ink); }
+  .container { padding: 14px; }
+  .card { background: var(--m-card); border: 1px solid var(--m-line); border-radius: 20px; box-shadow: 0 6px 18px rgba(90, 50, 214, 0.07); }
+  .brand-badge { background: var(--m-soft); color: var(--m-purple-deep); border: 0; }
+
+  /* ---------- Chunky buttons ---------- */
+  .btn { border-radius: 16px; font-weight: 800; letter-spacing: 0.02em; border: 0; transition: transform .08s ease, box-shadow .08s ease; }
+  .btn:hover:not(:disabled) { transform: none; }
+  .btn-primary { background: var(--m-purple); color: #fff; box-shadow: 0 5px 0 var(--m-purple-deep); }
+  .btn-primary:hover:not(:disabled) { background: var(--m-purple); }
+  .btn-primary:active:not(:disabled) { transform: translateY(4px); box-shadow: 0 1px 0 var(--m-purple-deep); }
+  .btn-secondary, .btn-outline { background: var(--m-soft); color: var(--m-purple-deep); border: 1px solid var(--m-line); box-shadow: 0 4px 0 var(--m-line); }
+  .btn-secondary:active:not(:disabled), .btn-outline:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 1px 0 var(--m-line); }
+  .btn-ghost { background: transparent; color: var(--m-muted); box-shadow: none; }
+  .btn-danger { background: var(--m-red); color: #fff; box-shadow: 0 5px 0 var(--m-red-deep); }
+  .btn-start { background: var(--m-green); box-shadow: 0 6px 0 var(--m-green-deep); font-size: 1.1rem; min-height: 58px; text-transform: uppercase; }
+  .btn-start:hover:not(:disabled) { background: var(--m-green); }
+  .btn-start:active:not(:disabled) { box-shadow: 0 1px 0 var(--m-green-deep); }
+
+  /* ---------- Lobby ---------- */
+  .lobby-card, .results-card { border-top: 1px solid var(--m-line); padding: 20px 16px; }
+  .lobby-card h1 { font-size: 1.45rem; line-height: 1.2; font-weight: 900; }
+  .lobby-header { flex-direction: column; gap: 10px; }
+  .stats-grid { gap: 8px; }
+  :root body .stat-box { background: var(--m-card) !important; border: 1px solid var(--m-line); border-top: 4px solid var(--m-purple); border-radius: 16px; padding: 12px 6px; }
+  :root body .stat-box:nth-child(2) { border-top-color: var(--m-amber); }
+  :root body .stat-box:nth-child(3) { border-top-color: var(--m-red); }
+  .stat-label { color: var(--m-muted); }
+  .stat-value { font-size: 1.25rem; font-weight: 900; color: var(--m-ink); }
+  .strategy-box, .rules-notice, .category-summary-box, .discord-status-box { background: var(--m-soft); border: 1px solid var(--m-line); border-radius: 16px; }
+  .rules-notice { border-left: 4px solid var(--m-amber); }
+
+  /* ---------- Exam header ---------- */
+  .exam-shell { padding-bottom: 96px; background: none; }
+  .exam-header { background: var(--m-card); color: var(--m-ink); box-shadow: 0 2px 0 var(--m-line); }
+  .exam-header-inner { padding: 10px 14px 8px; }
+  .exam-title-truncate { font-size: 0.92rem; font-weight: 800; }
+  .pill-neutral { background: var(--m-soft); color: var(--m-purple-deep); font-size: 0.7rem; padding: 2px 9px; }
+  .exam-header-right .btn-sound { display: none; }
+  .timer-pill {
+    background: #fff7e0; color: #b45309; border: 2px solid var(--m-amber);
+    box-shadow: none; font-size: 1.05rem; font-weight: 900; min-width: 74px; padding: 5px 12px; border-radius: 999px;
+  }
+  .timer-pill.timer-warn { background: #ffedd5; color: #9a3412; }
+  .timer-pill.timer-danger { background: var(--m-red); border-color: var(--m-red); color: #fff; }
+  .exam-progress-track { height: 8px; background: var(--m-line); }
+  .exam-progress-fill { background: linear-gradient(90deg, var(--m-purple), #38bdf8); animation: none; border-radius: 0 6px 6px 0; }
+
+  /* ---------- Question ---------- */
+  .exam-workspace { padding: 14px; }
+  .question-card { padding: 16px 14px; border: 1px solid var(--m-line); border-top: 1px solid var(--m-line); }
+  .question-meta-row { margin-bottom: 12px; }
+  .question-counter { background: var(--m-purple); color: #fff; padding: 4px 12px; font-size: 0.74rem; letter-spacing: .06em; }
+  .question-type-pill { background: var(--m-soft); color: var(--m-purple-deep); border: 0; font-size: 0.68rem; }
+  .question-tools .btn-xs { min-height: 32px; padding: 2px 11px; box-shadow: none; border-radius: 10px; }
+  .question-stem { font-size: calc(1.2rem * var(--q-font-scale, 1)); line-height: 1.55; font-weight: 800; margin: 8px 0 18px; color: var(--m-ink); }
+
+  /* ---------- Options: tactile 3D answer buttons ---------- */
+  .options-list { gap: 12px; }
+  :root body .option-card {
+    min-height: 62px; padding: 12px 14px; gap: 14px; border-radius: 18px;
+    background: var(--m-card); border: 2px solid var(--m-line);
+    box-shadow: 0 5px 0 var(--m-line); transform: none; color: var(--m-ink);
+  }
+  :root body .option-card:hover { transform: none; border-color: var(--m-purple); box-shadow: 0 5px 0 var(--m-line); }
+  :root body .option-card:active { transform: translateY(4px); box-shadow: 0 1px 0 var(--m-line); }
+  :root body .option-card[data-opt] .option-badge { width: 34px; height: 34px; border-radius: 10px; font-size: 0.9rem; background: var(--m-soft); color: var(--m-purple-deep); }
+  :root body .option-card[data-opt].selected {
+    background: #efe9ff; border-color: var(--m-purple);
+    box-shadow: 0 5px 0 var(--m-purple-deep); animation: none;
+  }
+  :root body .option-card[data-opt].selected .option-badge { background: var(--m-purple); color: #fff; }
+  .option-text { font-size: calc(1.05rem * var(--q-font-scale, 1)); font-weight: 700; }
+
+  .fillup-box { background: var(--m-soft); border: 2px solid var(--m-purple); border-radius: 18px; }
+  .fillup-input, input, textarea, select { font-size: 16px; }
+  .scratchpad-box { background: var(--m-soft); border: 1px dashed var(--m-line); border-radius: 14px; }
+
+  /* ---------- Bottom bar ---------- */
+  .exam-bottom-bar {
+    background: var(--m-card); border-top: 1px solid var(--m-line); box-shadow: 0 -4px 16px rgba(90, 50, 214, 0.08);
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); gap: 8px; align-items: stretch;
+  }
+  .exam-bottom-bar .btn { flex: 1; min-height: 50px; padding: 6px 4px; font-size: 0.8rem; box-shadow: 0 4px 0 var(--m-line); }
+  .exam-bottom-bar #btn-next { flex: 1.7; font-size: 1rem; background: var(--m-green); color: #fff; box-shadow: 0 5px 0 var(--m-green-deep); text-transform: uppercase; }
+  .exam-bottom-bar #btn-submit-exam { flex: 1.7; font-size: 1rem; text-transform: uppercase; }
+  .exam-bottom-bar #btn-mark-review.active { background: #fff3d6; color: #92400e; border-color: var(--m-amber); box-shadow: 0 4px 0 #f6d38a; }
+
+  /* Palette drawer */
+  .palette-drawer-backdrop { background: rgba(27, 23, 64, 0.5); }
+  .palette-drawer { border-radius: 26px 26px 0 0; border: 1px solid var(--m-line); border-bottom: 0; max-height: 80vh; }
+  .palette-filter-btn { border-radius: 999px; padding: 7px 8px; }
+  .palette-grid { grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .palette-tile { min-height: 50px; border-radius: 14px; border-width: 2px; font-weight: 800; }
+  .palette-tile.status-current { background: var(--m-purple); border-color: var(--m-purple); color: #fff; box-shadow: 0 4px 0 var(--m-purple-deep); }
+
+  /* Modals */
+  .modal-card { border-radius: 22px; }
+
+  /* ---------- Results ---------- */
+  .score-hero { flex-direction: column; gap: 14px; text-align: center; background: linear-gradient(160deg, #6d3fe0, #8b5cf6); border: 0; border-radius: 22px; color: #fff; }
+  .score-big, .score-label { color: #fff; }
+  .results-stats { grid-template-columns: repeat(2, 1fr); }
+  .discord-row { display: flex; justify-content: center; gap: 8px; align-items: center; }
+}

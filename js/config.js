@@ -25,4 +25,15 @@ export const CONFIG = Object.freeze({
   TIMEZONE: 'Asia/Kolkata',
   IMPORT_CHUNK_SIZE: 30,
   MAX_SNEAK_OUTS: 3,
+
+  DEVELOPED_BY: 'Indian Software Development Association',
+
+  // Set to true to redirect non-Android/Linux student sessions to ./warning.html?reason=unsupported_os
+  ENFORCE_OS_GATE: false,
+
+  // HTTPS-safe public IP/ISP telemetry endpoints (used for client-side exam diagnostics)
+  IP_ENDPOINTS: Object.freeze({
+    FALLBACK_HTTPS_1: 'https://ipwho.is/',
+    FALLBACK_HTTPS_2: 'https://ipapi.co/json/',
+  }),
 });

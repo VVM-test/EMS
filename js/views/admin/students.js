@@ -1,4 +1,5 @@
 import { CONFIG } from '../../config.js';
+import { bindDropZone, getUserContactEmail } from '../../extras.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml, paginationHtml } from '../../ui.js';
@@ -79,8 +80,9 @@ export function mountStudents(container, { token }) {
       wide: true,
       bodyHtml: `
         <div class="stack-sm">
-          <div class="flex justify-end">
-            <label class="btn btn-secondary btn-xs" style="cursor:pointer;">${ICONS.upload('icon-sm')} Choose CSV File<input type="file" accept=".csv,text/csv" hidden id="imp-file" /></label>
+          <div class="drop-zone" id="imp-drop-zone">
+            <span>${ICONS.upload('icon-sm')} Drag &amp; drop a <strong>.csv</strong> roster file here, or choose one</span>
+            <label class="btn btn-secondary btn-xs" style="cursor:pointer;">Choose CSV<input type="file" accept=".csv,text/csv" hidden id="imp-file" /></label>
           </div>
           <textarea rows="8" class="textarea textarea-code" id="imp-text" placeholder="rollNumber,name,password\n10B01,Student Name,Pass@1234"></textarea>
           <div id="imp-status"></div>
@@ -94,12 +96,15 @@ export function mountStudents(container, { token }) {
         const textEl = mRoot.querySelector('#imp-text');
         const statusEl = mRoot.querySelector('#imp-status');
         mRoot.querySelector('[data-cancel]')?.addEventListener('click', close);
-        mRoot.querySelector('#imp-file')?.addEventListener('change', (e) => {
-          const f = e.target.files?.[0];
-          if (!f) return;
-          const r = new FileReader();
-          r.onload = () => { textEl.value = String(r.result || ''); };
-          r.readAsText(f);
+        bindDropZone(mRoot.querySelector('#imp-drop-zone'), mRoot.querySelector('#imp-file'), {
+          acceptExtensions: ['.csv'],
+          onLoaded(text, file) {
+            textEl.value = text;
+            statusEl.innerHTML = bannerHtml('info', `Loaded <strong>${esc(file.name)}</strong>. Review and click <strong>Run Import</strong>.`);
+          },
+          onError(msg) {
+            statusEl.innerHTML = bannerHtml('error', esc(msg));
+          },
         });
         mRoot.querySelector('#imp-run')?.addEventListener('click', async (e) => {
           const rows = parseStudentCsv(textEl.value).filter((r) => r.rollNumber || r.name || r.password);
@@ -166,10 +171,15 @@ export function mountStudents(container, { token }) {
         <thead><tr><th>Roll Number</th><th>Name</th><th>Status</th><th>Last Login (IST)</th><th class="text-right">Actions</th></tr></thead>
         <tbody>
           ${s.data.items
-            .map(
-              (st) => `<tr>
+            .map((st) => {
+              const saved = getUserContactEmail('STUDENT', st.rollNumber);
+              const email = st.contactEmail || saved?.email || '';
+              return `<tr>
                 <td class="mono text-xs fw-600">${esc(st.rollNumber)}</td>
-                <td>${esc(st.name)}</td>
+                <td>
+                  <div>${esc(st.name)}</div>
+                  ${email ? `<div class="text-xs text-muted mono truncate" style="max-width:220px;" title="${esc(email)}">${esc(email)}${!st.contactEmail ? '*' : ''}</div>` : ''}
+                </td>
                 <td class="text-xs fw-600 ${st.active ? 'st-ok' : 'st-neutral'}">${st.active ? 'ACTIVE' : 'INACTIVE'}</td>
                 <td class="text-xs text-muted tabular" style="white-space:nowrap;">${esc(formatIstDateTime(st.lastLoginAt))}</td>
                 <td class="text-right" style="white-space:nowrap;">
@@ -180,8 +190,8 @@ export function mountStudents(container, { token }) {
                     <button type="button" class="btn-link ${st.active ? 'err' : 'ok'}" data-toggle="${esc(st.studentId)}" data-act="${!st.active}" ${s.busy === st.studentId ? 'disabled' : ''}>${st.active ? 'Deactivate' : 'Reactivate'}</button>
                   </div>
                 </td>
-              </tr>`,
-            )
+              </tr>`;
+            })
             .join('')}
         </tbody>
       </table></div>${paginationHtml(s.data.page, s.data.pageSize, s.data.total)}</div>`;
@@ -236,10 +246,13 @@ export function mountStudents(container, { token }) {
         try {
           const res = await gasCall('admin/students', { op: 'history', studentId: b.dataset.hist }, { token });
           const h = res.data;
+          const savedEmail = getUserContactEmail('STUDENT', h.student.rollNumber);
+          const contactEmail = h.student.contactEmail || savedEmail?.email || '';
           openModal({
             title: `${h.student.name} (${h.student.rollNumber})`,
             wide: true,
             bodyHtml: `<div class="stack-sm">
+              ${contactEmail ? `<div class="summary-box text-xs"><div class="text-muted">Verified Google Contact Email${!h.student.contactEmail ? ' (this browser)' : ''}</div><div class="mono fw-600 mt-1">${esc(contactEmail)}</div></div>` : ''}
               <div>
                 <h3 class="text-sm fw-600">Eligibility</h3>
                 ${h.eligibility.length ? `<ul class="list-simple mt-2">${h.eligibility.map((e) => `<li><span class="fw-500">${esc(e.testTitle)}</span><span class="${statusClass(e.attemptStatus)}">${e.eligible ? 'Eligible' : 'Ineligible'} · ${esc(e.attemptStatus)}</span></li>`).join('')}</ul>` : '<p class="text-xs text-muted mt-1">No active or upcoming schedules.</p>'}

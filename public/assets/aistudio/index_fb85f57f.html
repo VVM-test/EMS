@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <title>VVMG Assessment Portal — Velammal Vidyalaya Mangadu</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./css/tokens.css" />
+  <link rel="stylesheet" href="./css/animations.css" />
+  <link rel="stylesheet" href="./css/base.css" />
+  <link rel="stylesheet" href="./css/layout.css" />
+  <link rel="stylesheet" href="./css/exam.css" />
+  <link rel="stylesheet" href="./css/results.css" />
+  <link rel="stylesheet" href="./css/mobile.css" />
+</head>
+<body>
+  <!-- Portal Entry (when no student session is active) -->
+  <main id="view-entry" class="container entry-container" hidden>
+    <section class="card entry-card">
+      <div class="section-head" style="margin-bottom: 10px;">
+        <div class="brand-badge" style="margin-bottom: 0;">Velammal Vidyalaya Mangadu (VVMG)</div>
+      </div>
+      <h1>VVMG Enterprise Assessment Portal</h1>
+      <p class="muted-text">
+        Sign in with your Roll Number and Unique Password on an Android or Linux device.
+      </p>
+      <div class="entry-actions">
+        <a href="./auth.html" class="btn btn-primary btn-lg">Student Login</a>
+      </div>
+      <footer class="enterprise-footer">
+        Engineered by <strong>Indian Software Development Association</strong> for <strong>Velammal Vidyalaya Mangadu (VVMG)</strong>
+      </footer>
+    </section>
+  </main>
+
+  <!-- Student Lobby -->
+  <main id="view-lobby" class="container lobby-container" hidden>
+    <section class="card lobby-card">
+      <div class="lobby-header">
+        <div>
+          <span class="brand-badge">Ready to Begin</span>
+          <h1 id="lobby-test-title">Loading Test...</h1>
+          <p id="lobby-student-meta" class="student-meta"></p>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button type="button" id="lobby-logout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-box">
+          <span class="stat-label">Questions</span>
+          <strong id="lobby-q-count" class="stat-value">0</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Time Limit</span>
+          <strong id="lobby-time-limit" class="stat-value">–</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Max Sneak-Outs</span>
+          <strong id="lobby-max-sneak" class="stat-value">–</strong>
+        </div>
+      </div>
+
+      <div class="strategy-box">
+        <h2>Exam Strategy &amp; Instructions</h2>
+        <ol id="lobby-strategy-list" class="strategy-list"></ol>
+      </div>
+
+      <div class="rules-notice">
+        <strong>Integrity Rules:</strong> Do not switch tabs, minimize the browser, or open developer tools.
+        All tab/app switches are timestamped.
+      </div>
+
+      <div class="google-optin" id="google-optin">
+        <div class="google-optin-text">
+          <strong>Optional: let your teacher contact you</strong>
+          <span id="google-optin-status" class="muted-text">Sign in with Google to share your email. You can skip this.</span>
+        </div>
+        <button type="button" id="google-signin-btn" class="btn btn-secondary btn-sm">Sign in with Google</button>
+        <button type="button" id="google-remove-btn" class="btn btn-ghost btn-sm" hidden>Remove</button>
+      </div>
+
+      <button type="button" id="lobby-start-btn" class="btn btn-primary btn-lg btn-block btn-start">
+        Start Test
+      </button>
+    </section>
+  </main>
+
+  <!-- Active Exam Workspace -->
+  <div id="view-exam" class="exam-shell" hidden>
+    <header class="exam-header">
+      <div class="exam-header-inner">
+        <div class="exam-header-left">
+          <span id="exam-header-title" class="exam-title-truncate">Exam</span>
+          <div class="exam-badges">
+            <span id="exam-roll-badge" class="pill pill-neutral">Roll</span>
+            <span id="exam-sneak-pill" class="pill pill-neutral">Sneak-Outs: –</span>
+          </div>
+        </div>
+        <div class="exam-header-right">
+          <button type="button" id="btn-sound-toggle" class="btn-sound" aria-label="Toggle sound effects">
+            SFX: ON
+          </button>
+          <div id="exam-timer" class="timer-pill" aria-live="polite">--:--</div>
+          <button type="button" id="header-submit-btn" class="btn btn-danger btn-sm desktop-only">
+            Submit
+          </button>
+        </div>
+      </div>
+      <div class="exam-progress-track" aria-hidden="true">
+        <div id="exam-progress-fill" class="exam-progress-fill"></div>
+      </div>
+    </header>
+
+    <div id="exam-sneak-banner" class="sneak-banner" role="alert" hidden></div>
+
+    <div class="exam-workspace">
+      <section class="question-column">
+        <article class="card question-card">
+          <div class="question-meta-row">
+            <div class="question-meta-left">
+              <span id="question-counter" class="question-counter">Question – of –</span>
+              <span id="question-type-pill" class="question-type-pill">MCQ</span>
+            </div>
+            <div class="question-tools">
+              <button type="button" id="btn-font-dec" class="btn btn-secondary btn-xs" aria-label="Decrease question text size">A-</button>
+              <button type="button" id="btn-font-inc" class="btn btn-secondary btn-xs" aria-label="Increase question text size">A+</button>
+              <button type="button" id="btn-clear-answer" class="btn btn-outline btn-xs" disabled>Clear Answer</button>
+            </div>
+          </div>
+
+          <p id="question-stem" class="question-stem"></p>
+          <div id="options-container" class="options-list" role="group" aria-label="Answer input"></div>
+
+          <details id="question-scratchpad-wrap" class="scratchpad-box">
+            <summary>Question Scratchpad (In-Memory Only)</summary>
+            <textarea
+              id="question-scratchpad"
+              class="scratchpad-textarea"
+              rows="3"
+              placeholder="Write rough work or notes for this question (cleared automatically on submit)..."
+            ></textarea>
+          </details>
+        </article>
+      </section>
+
+      <aside id="desktop-palette-sidebar" class="card palette-sidebar" aria-label="Question Palette">
+        <div class="palette-header">
+          <h2>Question Palette</h2>
+          <span data-palette-summary class="palette-summary"></span>
+        </div>
+        <div class="palette-filters" role="group" aria-label="Filter palette">
+          <button type="button" class="palette-filter-btn active" data-palette-filter="all">All</button>
+          <button type="button" class="palette-filter-btn" data-palette-filter="unanswered">Unanswered</button>
+          <button type="button" class="palette-filter-btn" data-palette-filter="marked">Marked</button>
+        </div>
+        <div data-palette-grid class="palette-grid"></div>
+        <div class="palette-legend">
+          <span><i class="dot dot-current"></i> Current</span>
+          <span><i class="dot dot-answered"></i> Answered</span>
+          <span><i class="dot dot-marked"></i> Marked</span>
+          <span><i class="dot dot-unanswered"></i> Unanswered</span>
+        </div>
+      </aside>
+    </div>
+
+    <nav class="exam-bottom-bar" aria-label="Question Navigation">
+      <button type="button" id="btn-prev" class="btn btn-secondary">Previous</button>
+      <button type="button" id="btn-mark-review" class="btn btn-outline">Mark Review</button>
+      <button type="button" id="btn-toggle-palette" class="btn btn-secondary mobile-only">Palette</button>
+      <button type="button" id="btn-next" class="btn btn-primary">Next</button>
+      <button type="button" id="btn-submit-exam" class="btn btn-danger" hidden>Submit Test</button>
+    </nav>
+
+    <div id="mobile-palette-drawer" class="palette-drawer-backdrop" hidden>
+      <div class="palette-drawer card">
+        <div class="palette-header">
+          <div>
+            <h2>Question Palette</h2>
+            <span data-palette-summary class="palette-summary"></span>
+          </div>
+          <button type="button" id="mobile-palette-close" class="btn btn-ghost btn-sm">Close</button>
+        </div>
+        <div class="palette-filters" role="group" aria-label="Filter palette">
+          <button type="button" class="palette-filter-btn active" data-palette-filter="all">All</button>
+          <button type="button" class="palette-filter-btn" data-palette-filter="unanswered">Unanswered</button>
+          <button type="button" class="palette-filter-btn" data-palette-filter="marked">Marked</button>
+        </div>
+        <div data-palette-grid class="palette-grid"></div>
+        <div class="palette-legend">
+          <span><i class="dot dot-current"></i> Current</span>
+          <span><i class="dot dot-answered"></i> Answered</span>
+          <span><i class="dot dot-marked"></i> Marked</span>
+          <span><i class="dot dot-unanswered"></i> Unanswered</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Results-Only Summary Screen (Strict No-Answers Policy) -->
+  <main id="view-results" class="container results-container" hidden>
+    <section class="card results-card">
+      <div class="results-header">
+        <span class="brand-badge badge-success">Submission Confirmed</span>
+        <h1 id="res-test-title">Test Completed</h1>
+        <p id="res-student-meta" class="student-meta"></p>
+        <p id="res-timestamp" class="muted-text"></p>
+      </div>
+
+      <div class="score-hero">
+        <div class="score-main">
+          <span class="score-label">Final Score</span>
+          <strong id="res-score" class="score-big">0 / 0</strong>
+        </div>
+        <div class="score-ring-wrap">
+          <svg class="score-ring-svg" viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="score-ring-bg" cx="50" cy="50" r="45"></circle>
+            <circle id="res-score-ring" class="score-ring-fill" cx="50" cy="50" r="45"></circle>
+          </svg>
+          <span id="res-percentage" class="score-ring-text">0%</span>
+        </div>
+      </div>
+
+      <div class="stats-grid results-stats">
+        <div class="stat-box">
+          <span class="stat-label">Correct</span>
+          <strong id="res-correct" class="stat-value text-success">0</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Incorrect</span>
+          <strong id="res-incorrect" class="stat-value text-danger">0</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Unanswered</span>
+          <strong id="res-unanswered" class="stat-value">0</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Time Taken</span>
+          <strong id="res-time-taken" class="stat-value">00:00</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Sneak-Outs</span>
+          <strong id="res-sneak-count" class="stat-value">–</strong>
+        </div>
+      </div>
+
+      <div class="category-summary-box">
+        <h2>Category-Wise Summary</h2>
+        <ul id="res-category-list" class="category-list"></ul>
+      </div>
+
+      <div class="discord-status-box">
+        <div class="discord-row">
+          <span>Submission:</span>
+          <span id="res-discord-status" class="status-pill pill-pending">Sending...</span>
+        </div>
+        <div class="inline-actions" style="margin-top: 0;">
+          <button type="button" id="res-discord-retry-btn" class="btn btn-secondary btn-sm" hidden>
+            Retry Send
+          </button>
+          <button type="button" id="res-offline-receipt-btn" class="btn btn-outline btn-sm">
+            Download Receipt
+          </button>
+        </div>
+      </div>
+
+      <div class="results-footer-note">
+        <strong>Velammal Vidyalaya Mangadu (VVMG)</strong> &bull; Powered by <strong>Indian Software Development Association</strong><br/>
+        For exam security, individual question answers and answer keys are withheld.
+      </div>
+
+      <a href="./index.html" class="btn btn-primary btn-block">Return to Portal Home</a>
+    </section>
+  </main>
+
+  <!-- Submit Confirmation Modal -->
+  <div id="submit-confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+    <div class="modal-card card">
+      <h2>Submit Exam?</h2>
+      <p id="submit-confirm-summary" class="muted-text"></p>
+      <div class="modal-actions">
+        <button type="button" id="submit-confirm-cancel" class="btn btn-secondary">Review Answers</button>
+        <button type="button" id="submit-confirm-ok" class="btn btn-danger">Confirm Submit</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Passcode-Gated Teacher Setup Modal -->
+  <div id="teacher-modal" class="modal-backdrop" role="dialog" aria-modal="true" hidden>
+    <div class="modal-card card teacher-modal-card">
+      <div class="modal-header">
+        <h2>Teacher Setup Dashboard</h2>
+        <button type="button" id="teacher-close-btn" class="btn btn-ghost btn-sm">Close</button>
+      </div>
+
+      <div id="teacher-passcode-gate" class="teacher-gate">
+        <p class="muted-text">Enter the teacher passcode to build the student roster <code>data.csv</code>. Test questions live in the DB-en repo.</p>
+        <div class="inline-form">
+          <input type="password" id="teacher-passcode-input" placeholder="Passcode" autocomplete="off" />
+          <button type="button" id="teacher-unlock-btn" class="btn btn-primary">Unlock</button>
+        </div>
+        <p id="teacher-passcode-error" class="error-text" hidden></p>
+      </div>
+
+      <div id="teacher-workspace" class="teacher-workspace" hidden>
+        <div id="teacher-alert" class="alert-banner" hidden></div>
+
+        <section class="teacher-section" hidden>
+          <div class="section-head">
+            <h3>1. Test Files (<code>questions.txt</code> &amp; <code>answers.txt</code>)</h3>
+            <button type="button" id="teacher-load-sample-btn" class="btn btn-secondary btn-sm">
+              Load Sample Test
+            </button>
+          </div>
+          <div class="two-col">
+            <div class="field-group">
+              <label for="teacher-questions-file">Upload questions.txt (MCQ &amp; Fill-Up)</label>
+              <div id="drop-questions" class="fileup-zone">
+                <input type="file" id="teacher-questions-file" accept=".txt" />
+                <span class="fileup-title">Drop <code>questions.txt</code> or tap</span>
+                <span id="drop-questions-meta" class="fileup-hint">Supports MCQ a)–d) &amp; Fill-Up questions</span>
+              </div>
+              <textarea id="teacher-questions-text" rows="5" placeholder="Paste questions.txt content..."></textarea>
+            </div>
+            <div class="field-group">
+              <label for="teacher-answers-file">Upload answers.txt</label>
+              <div id="drop-answers" class="fileup-zone">
+                <input type="file" id="teacher-answers-file" accept=".txt" />
+                <span class="fileup-title">Drop <code>answers.txt</code> or tap</span>
+                <span id="drop-answers-meta" class="fileup-hint">e.g. 1 =&gt; c or 7 =&gt; cat | little cat</span>
+              </div>
+              <textarea id="teacher-answers-text" rows="5" placeholder="Paste answers.txt content..."></textarea>
+            </div>
+          </div>
+          <button type="button" id="teacher-preview-btn" class="btn btn-secondary btn-sm">
+            Parse &amp; Preview Stats
+          </button>
+          <div id="teacher-preview-box" class="preview-box" hidden></div>
+        </section>
+
+        <section class="teacher-section" hidden>
+          <h3>2. Discord Webhook URL</h3>
+          <div class="inline-form">
+            <input type="url" id="teacher-webhook-url" placeholder="https://discord.com/api/webhooks/..." />
+            <button type="button" id="teacher-test-webhook-btn" class="btn btn-secondary">
+              Test Webhook
+            </button>
+          </div>
+          <p id="teacher-webhook-status" class="muted-text"></p>
+        </section>
+
+        <section class="teacher-section">
+          <h3>3. Student Roster</h3>
+          <div class="three-col">
+            <input type="text" id="teacher-student-roll" placeholder="Roll No (e.g. 102)" />
+            <input type="text" id="teacher-student-name" placeholder="Student Name" />
+            <input type="text" id="teacher-student-pass" placeholder="Unique Password" />
+          </div>
+          <button type="button" id="teacher-add-student-btn" class="btn btn-secondary btn-sm">
+            Add / Update Student
+          </button>
+
+          <div class="field-group" style="margin-top: 12px;">
+            <label for="teacher-roster-file">Bulk FileUp Roster (<code>.csv</code> or <code>.txt</code>: <code>roll,name,password</code>)</label>
+            <div id="drop-roster" class="fileup-zone">
+              <input type="file" id="teacher-roster-file" accept=".csv,.txt" />
+              <span class="fileup-title">Drop roster <code>.csv</code> / <code>.txt</code> or tap to import</span>
+              <span id="drop-roster-meta" class="fileup-hint">One student per line: roll,name,password</span>
+            </div>
+            <textarea id="teacher-bulk-students" rows="3" placeholder="102,Aarav Sharma,pass102&#10;103,Priya Nair,pass103"></textarea>
+            <button type="button" id="teacher-import-bulk-btn" class="btn btn-secondary btn-sm">
+              Import Bulk Rows
+            </button>
+          </div>
+
+          <ul id="teacher-roster-list" class="roster-list"></ul>
+        </section>
+
+        <section class="teacher-section">
+          <h3>4. Generate Encrypted <code>data.csv</code></h3>
+          <button type="button" id="teacher-generate-csv-btn" class="btn btn-primary btn-block">
+            Generate Encrypted data.csv
+          </button>
+          <textarea id="teacher-csv-output" rows="4" readonly placeholder="Generated CSV will appear here..."></textarea>
+          <div class="inline-actions">
+            <button type="button" id="teacher-copy-csv-btn" class="btn btn-secondary btn-sm">Copy CSV</button>
+            <button type="button" id="teacher-download-csv-btn" class="btn btn-secondary btn-sm">Download data.csv</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/pages/main-page.js"></script>
+</body>
+</html>

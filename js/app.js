@@ -3,6 +3,7 @@ import { gasCall, gasPing, GasApiError, setAuthExpiredHandler } from './gas-clie
 import { clearSession, loadSession, saveSession } from './storage.js';
 import { closeModal } from './ui.js';
 import { renderAdminPortal } from './views/admin.js';
+import { renderGoogleGateView } from './views/google-gate.js';
 import { renderLoginView } from './views/login.js';
 import { renderStudentPortal } from './views/student.js';
 
@@ -102,6 +103,10 @@ function render() {
     loginViewHandle = renderLoginView(root, ctx);
     return;
   }
+  if (!session.googleEmail) {
+    renderGoogleGateView(root, ctx);
+    return;
+  }
   if (session.role === 'ADMIN' || session.role === 'SUPER_ADMIN') {
     unmountCurrent = renderAdminPortal(root, ctx);
     return;
@@ -117,6 +122,12 @@ function render() {
 initTheme();
 render();
 void refreshBackend();
+
+if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
 
 // Re-verify persisted session against the server on boot
 if (session) {

@@ -1421,3 +1421,297 @@ table.data-table {
   }
 }
 
+/* Pulsing critical timer (<= 60s) */
+@keyframes pulseCrit {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.03); }
+}
+.timer-box.crit {
+  animation: pulseCrit 1s ease-in-out infinite;
+}
+
+/* Palette: Marked + Answered state */
+.pal-btn.marked-answered {
+  background: linear-gradient(135deg, var(--ok-bg) 52%, var(--warn-bg) 52%);
+  border-color: var(--warn-border);
+  color: var(--text);
+  font-weight: 600;
+}
+.legend-dot.marked-answered {
+  background: linear-gradient(135deg, var(--ok-bg) 50%, var(--warn-bg) 50%);
+  border-color: var(--warn-border);
+}
+
+/* Animated SVG Score Ring on Results Receipt */
+.score-ring-wrap {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  flex-shrink: 0;
+}
+.score-ring-svg {
+  width: 112px;
+  height: 112px;
+  transform: rotate(-90deg);
+}
+.score-ring-bg {
+  fill: none;
+  stroke: var(--surface-subtle);
+  stroke-width: 9;
+}
+.score-ring-progress {
+  fill: none;
+  stroke: var(--ok);
+  stroke-width: 9;
+  stroke-linecap: round;
+  stroke-dasharray: 283;
+  stroke-dashoffset: 283;
+  transition: stroke-dashoffset 780ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.score-ring-progress.warn { stroke: var(--warn); }
+.score-ring-progress.err { stroke: var(--err); }
+.score-ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.15;
+}
+.score-ring-pct {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.score-ring-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* Category Accuracy Bars on Receipt */
+.cat-bar-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cat-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cat-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.cat-bar-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+.cat-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--navy);
+  transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Drag-and-Drop File Upload Zone (FileUp) */
+.drop-zone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.drop-zone.is-dragover {
+  border-color: var(--navy);
+  background: var(--navy-tint);
+  color: var(--text);
+}
+
+/* Mandatory Step 2 Google Sign-In Gate */
+.google-gate-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px;
+}
+.google-gate-card {
+  width: 100%;
+  max-width: 460px;
+}
+.google-gate-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.google-gate-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+.google-gate-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  background: var(--navy-tint);
+  color: var(--navy);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 15px;
+  flex-shrink: 0;
+}
+.btn-google {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1.5px solid var(--border-strong);
+  font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 80ms ease;
+}
+.btn-google:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: var(--navy);
+}
+.btn-google:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* OS Status Badge in Student Lobby */
+.os-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+}
+.os-badge.ok {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+.os-badge.warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: #92400e;
+}
+[data-theme="dark"] .os-badge.warn {
+  color: #fde68a;
+}
+
+/* Security Warning Page (warning.html) */
+.warning-wrapper {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: var(--bg);
+}
+.warning-card {
+  width: 100%;
+  max-width: 480px;
+  text-align: center;
+  border-top: 4px solid var(--err);
+}
+.warning-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 14px;
+  border-radius: 999px;
+  background: var(--err-bg);
+  border: 2px solid var(--err-border);
+  color: var(--err);
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.warning-subtitle {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.warning-details {
+  margin: 18px 0;
+  padding: 12px 16px;
+  list-style: none;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.warning-actions {
+  margin-top: 16px;
+}
+
+/* Verified email pill in student/lobby headers */
+.verified-email-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+
+/* Tactile mobile exam option cards (VVM-test/english feel) */
+@media (max-width: 767px) {
+  .option-btn {
+    border-width: 2px;
+    border-radius: 12px;
+    box-shadow: 0 3px 0 var(--border);
+    padding: 13px 14px;
+    transition: transform 90ms ease, box-shadow 90ms ease, border-color 140ms ease, background-color 140ms ease;
+  }
+  .option-btn:active {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 var(--border);
+  }
+  .option-btn.selected {
+    border-color: var(--navy);
+    box-shadow: 0 3px 0 var(--navy);
+  }
+}

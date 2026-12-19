@@ -1,3 +1,4 @@
+import { bindDropZone } from '../../extras.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml } from '../../ui.js';
@@ -95,7 +96,10 @@ export function mountTests(container, { token, navigate }) {
               </div>
               ${
                 s.editorTab === 'questions' || s.editorTab === 'answers'
-                  ? `<label class="btn btn-secondary btn-xs" style="cursor:pointer;">${ICONS.upload('icon-sm')} Upload ${s.editorTab}.txt<input type="file" accept=".txt,text/plain" hidden id="t-upload" /></label>`
+                  ? `<div class="drop-zone w-full" id="t-drop-zone">
+                      <span>${ICONS.upload('icon-sm')} Drag &amp; drop <strong>${s.editorTab}.txt</strong> here, or choose a file</span>
+                      <label class="btn btn-secondary btn-xs" style="cursor:pointer;">Browse ${s.editorTab}.txt<input type="file" accept=".txt,text/plain" hidden id="t-upload" /></label>
+                    </div>`
                   : ''
               }
             </div>
@@ -226,18 +230,20 @@ export function mountTests(container, { token, navigate }) {
     container.querySelector('#t-title')?.addEventListener('input', (e) => { s.title = e.target.value; s.dirty = true; });
     container.querySelector('#t-instr')?.addEventListener('input', (e) => { s.instructions = e.target.value; s.dirty = true; });
 
-    container.querySelector('#t-upload')?.addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (s.editorTab === 'questions') s.questionsText = String(reader.result || '');
-        else s.answersText = String(reader.result || '');
+    bindDropZone(container.querySelector('#t-drop-zone'), container.querySelector('#t-upload'), {
+      acceptExtensions: ['.txt'],
+      onLoaded(text) {
+        if (s.editorTab === 'questions') s.questionsText = text;
+        else s.answersText = text;
         s.dirty = true;
         s.validation = null;
+        s.notice = `Loaded ${s.editorTab}.txt — click Validate when ready.`;
         paint();
-      };
-      reader.readAsText(file);
+      },
+      onError(msg) {
+        s.error = msg;
+        paint();
+      },
     });
 
     container.querySelector('#t-save')?.addEventListener('click', async () => {

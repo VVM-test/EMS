@@ -1,4 +1,4 @@
-import { getLocalIntegrity } from '../../extras.js';
+import { formatSneakLogEntry, getLocalIntegrity, getUserContactEmail } from '../../extras.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml, paginationHtml } from '../../ui.js';
@@ -59,25 +59,32 @@ export function mountResults(container, { token }) {
     else if (!s.data.items.length) {
       table = emptyStateHtml('No submissions match these filters', 'Adjust your search criteria or wait for students to submit examinations.');
     } else {
-      const anyMissingBackendSneak = s.data.items.some((r) => r.sneakOuts === null || r.sneakOuts === undefined || r.sneakOuts === '');
+      const anyLocalFallback = s.data.items.some((r) => r.sneakOuts === null || r.sneakOuts === undefined || r.sneakOuts === '' || !r.contactEmail);
       table = `<div class="table-wrap"><div class="table-scroll"><table class="data-table">
         <thead><tr><th>Student</th><th>Test ID</th><th class="text-right">Score</th><th class="text-right">%</th><th class="text-right">Sneak-Outs</th><th>Status &amp; Verification</th><th>Submitted (IST)</th><th class="text-right">Detail</th></tr></thead>
         <tbody>
           ${s.data.items
             .map((r) => {
               const hasServerSneak = r.sneakOuts !== null && r.sneakOuts !== undefined && r.sneakOuts !== '';
-              const local = !hasServerSneak ? getLocalIntegrity(r.submissionId, r.rollNumber, r.testId) : null;
+              const local = getLocalIntegrity(r.submissionId, r.rollNumber, r.testId);
+              const savedEmail = getUserContactEmail('STUDENT', r.rollNumber);
+              const contactEmail = r.contactEmail || local?.contactEmail || savedEmail?.email || '';
+              const emailLocal = !r.contactEmail && Boolean(contactEmail);
               const maxS = hasServerSneak ? (Number(r.maxSneakOuts) || 3) : local ? (Number(local.maxSneakOuts) || 3) : 3;
               const usedS = hasServerSneak ? (Number(r.sneakOuts) || 0) : local ? (Number(local.sneakOuts) || 0) : null;
               const leftS = usedS !== null ? Math.max(0, maxS - usedS) : null;
               const sneakCls = usedS === null ? 'text-muted' : leftS === 0 ? 'st-err fw-600' : usedS > 0 ? 'st-warn fw-600' : 'text-muted';
-              const sneakText = usedS === null ? '—' : `${usedS}/${maxS} (${leftS} left)${local ? '*' : ''}`;
+              const sneakText = usedS === null ? '—' : `${usedS}/${maxS} (${leftS} left)${!hasServerSneak && local ? '*' : ''}`;
               return `<tr>
-                <td><div class="fw-500">${esc(r.studentName)}</div><div class="mono text-xs text-muted">${esc(r.rollNumber)}</div></td>
+                <td>
+                  <div class="fw-500">${esc(r.studentName)}</div>
+                  <div class="mono text-xs text-muted">${esc(r.rollNumber)}</div>
+                  ${contactEmail ? `<div class="text-xs text-muted truncate" style="max-width:220px;" title="${esc(contactEmail)}">${esc(contactEmail)}${emailLocal ? '*' : ''}</div>` : ''}
+                </td>
                 <td class="mono text-xs">${esc(r.testId)}</td>
                 <td class="text-right mono tabular">${r.score}/${r.totalMarks}</td>
                 <td class="text-right mono fw-600 tabular">${Number(r.percentage).toFixed(1)}%</td>
-                <td class="text-right mono text-xs tabular ${sneakCls}" title="${local ? 'Recorded in this browser' : hasServerSneak ? 'Synced from backend' : 'No sneak-out telemetry stored on current Code.gs'}">${esc(sneakText)}</td>
+                <td class="text-right mono text-xs tabular ${sneakCls}" title="${!hasServerSneak && local ? 'Recorded in this browser' : hasServerSneak ? 'Synced from backend' : 'No sneak-out telemetry stored on current Code.gs'}">${esc(sneakText)}</td>
                 <td class="text-xs"><span class="fw-600 ${statusClass(r.submissionStatus)}">${esc(r.submissionStatus)}</span> · <span class="mono text-muted">${esc(r.gradingSource)} / ${esc(r.verificationStatus)}</span></td>
                 <td class="text-xs text-muted tabular" style="white-space:nowrap;">${esc(formatIstDateTime(r.submittedAt))}</td>
                 <td class="text-right"><button type="button" class="btn-link" data-det="${esc(r.submissionId)}">Inspect</button></td>
@@ -86,7 +93,7 @@ export function mountResults(container, { token }) {
             .join('')}
         </tbody>
       </table></div>${paginationHtml(s.data.page, s.data.pageSize, s.data.total)}</div>
-      ${anyMissingBackendSneak ? bannerHtml('info', 'Entries marked <strong>*</strong> show sneak-out counts recorded on this browser. Your current deployed <code>Code.gs</code> does not store sneak-out logs across devices.') : ''}`;
+      ${anyLocalFallback ? bannerHtml('info', 'Entries marked <strong>*</strong> show contact emails, sneak-out counts, and telemetry recorded on this browser. Your deployed <code>Code.gs v1.2.0</code> does not persist these extra fields across devices.') : ''}`;
     }
 
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${filters}${table}</div>`;
@@ -106,10 +113,14 @@ export function mountResults(container, { token }) {
           const cats = Object.entries(d.submission.categoryBreakdown || {});
           const hasServerSneak = d.submission.sneakOuts !== null && d.submission.sneakOuts !== undefined && d.submission.sneakOuts !== '';
           const local = getLocalIntegrity(d.submission.submissionId, d.submission.rollNumber, d.submission.testId);
+          const savedEmail = getUserContactEmail('STUDENT', d.submission.rollNumber);
+          const contactEmail = d.submission.contactEmail || local?.contactEmail || savedEmail?.email || '';
           const effSneak = hasServerSneak ? Number(d.submission.sneakOuts) || 0 : local ? Number(local.sneakOuts) || 0 : null;
           const effMax = hasServerSneak ? (Number(d.submission.maxSneakOuts) || 3) : local ? (Number(local.maxSneakOuts) || 3) : 3;
           const effReason = d.submission.autoSubmitReason || local?.autoSubmitReason || 'MANUAL';
           const effDevice = d.submission.device || local?.device || '';
+          const diag = local?.diagnostics || null;
+          const net = local?.network || null;
           const sneakLog = Array.isArray(local?.sneakLog) ? local.sneakLog : [];
           openModal({
             title: `Submission ${d.submission.submissionId}`,
@@ -117,6 +128,7 @@ export function mountResults(container, { token }) {
             bodyHtml: `<div class="stack-sm">
               <div class="summary-box grid-3 text-xs">
                 <div><div class="text-muted">Student</div><div class="fw-600 mt-1">${esc(d.submission.studentName)} (${esc(d.submission.rollNumber)})</div></div>
+                <div><div class="text-muted">Contact Email${!d.submission.contactEmail && contactEmail ? ' (this browser)' : ''}</div><div class="mono mt-1 truncate" title="${esc(contactEmail || '—')}">${esc(contactEmail || '—')}</div></div>
                 <div><div class="text-muted">Score</div><div class="mono fw-600 tabular mt-1">${d.submission.score}/${d.submission.totalMarks} (${d.submission.percentage}%)</div></div>
                 <div><div class="text-muted">Time Taken</div><div class="mono tabular mt-1">${formatDurationSeconds(d.submission.timeTaken)}</div></div>
                 <div><div class="text-muted">Counts</div><div class="mono tabular mt-1">${d.submission.correctCount}✓ / ${d.submission.incorrectCount}✗ / ${d.submission.unansweredCount}—</div></div>
@@ -126,7 +138,37 @@ export function mountResults(container, { token }) {
                 <div><div class="text-muted">Publication Commit</div><div class="mono mt-1">${esc(d.publication?.commitSha?.slice(0, 7) || 'Drive')}</div></div>
                 ${effDevice ? `<div><div class="text-muted">Device</div><div class="mono mt-1">${esc(effDevice)}</div></div>` : ''}
               </div>
-              ${sneakLog.length ? `<div><h3 class="text-sm fw-600">Sneak-Out Event Log (this browser)</h3><ol class="sneak-log">${sneakLog.map((t) => `<li class="mono">${esc(t)}</li>`).join('')}</ol></div>` : ''}
+              ${
+                net
+                  ? `<div>
+                      <h3 class="text-sm fw-600">Network Telemetry (this browser)</h3>
+                      <div class="summary-box grid-3 text-xs mt-2">
+                        <div><div class="text-muted">IP Address</div><div class="mono mt-1">${esc(net.ip || '—')}</div></div>
+                        <div><div class="text-muted">Location</div><div class="mono mt-1">${esc(net.location || '—')}${net.zip && net.zip !== 'N/A' ? ` (${esc(net.zip)})` : ''}</div></div>
+                        <div><div class="text-muted">ISP / Org</div><div class="mono mt-1 truncate" title="${esc(net.isp || '—')}">${esc(net.isp || '—')}</div></div>
+                        <div><div class="text-muted">Coordinates</div><div class="mono mt-1">${esc(net.coords || '—')}</div></div>
+                        <div><div class="text-muted">ASN</div><div class="mono mt-1">${esc(net.as || '—')}</div></div>
+                        <div><div class="text-muted">Provider</div><div class="mono mt-1">${esc(net.provider || '—')}</div></div>
+                      </div>
+                    </div>`
+                  : ''
+              }
+              ${
+                diag
+                  ? `<div>
+                      <h3 class="text-sm fw-600">Device &amp; Display Diagnostics (this browser)</h3>
+                      <div class="summary-box grid-3 text-xs mt-2">
+                        <div><div class="text-muted">Screen / Viewport</div><div class="mono mt-1">${esc(diag.screen)} / ${esc(diag.viewport)}</div></div>
+                        <div><div class="text-muted">CPU / Memory</div><div class="mono mt-1">${esc(String(diag.cores))} cores · ${esc(diag.memoryGb)}</div></div>
+                        <div><div class="text-muted">Connection</div><div class="mono mt-1">${esc(diag.connection)}</div></div>
+                        <div><div class="text-muted">Platform / Touch</div><div class="mono mt-1">${esc(diag.platform)} · ${esc(String(diag.touchPoints))} pts</div></div>
+                        <div><div class="text-muted">Timezone / Lang</div><div class="mono mt-1">${esc(diag.timezone)} · ${esc(diag.language)}</div></div>
+                        <div><div class="text-muted">GPU Renderer</div><div class="mono mt-1 truncate" title="${esc(diag.gpu)}">${esc(diag.gpu)}</div></div>
+                      </div>
+                    </div>`
+                  : ''
+              }
+              ${sneakLog.length ? `<div><h3 class="text-sm fw-600">Sneak-Out Event Log (this browser)</h3><ol class="sneak-log">${sneakLog.map((t) => `<li class="mono">${esc(formatSneakLogEntry(t))}</li>`).join('')}</ol></div>` : ''}
               ${cats.length ? `<div><h3 class="text-sm fw-600">Category breakdown</h3><ul class="list-simple mt-2">${cats.map(([k, v]) => `<li><span>${esc(k)}</span><span class="mono fw-600 tabular">${v.correct}/${v.total}</span></li>`).join('')}</ul></div>` : ''}
               ${bannerHtml('info', esc(d.note))}
             </div>`,

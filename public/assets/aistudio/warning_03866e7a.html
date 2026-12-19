@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <title>Security Notice — VVMG Assessment Portal</title>
+  <link rel="stylesheet" href="./css/tokens.css" />
+  <link rel="stylesheet" href="./css/animations.css" />
+  <link rel="stylesheet" href="./css/base.css" />
+  <link rel="stylesheet" href="./css/warning.css" />
+</head>
+<body>
+  <main class="warning-wrapper">
+    <section class="card warning-card" role="alert">
+      <div class="warning-icon" aria-hidden="true">!</div>
+      <h1 id="warning-title">Access Restricted</h1>
+      <p id="warning-subtitle" class="warning-subtitle">
+        Your session was halted due to a security or device policy check.
+      </p>
+
+      <ul id="warning-details" class="warning-details"></ul>
+
+      <div class="warning-actions">
+        <a id="warning-action-btn" href="./index.html" class="btn btn-primary btn-lg btn-block">
+          Return to Portal
+        </a>
+      </div>
+      <p class="enterprise-footer" style="margin-top:16px;">
+        Velammal Vidyalaya Mangadu (VVMG) &bull; Indian Software Development Association
+      </p>
+    </section>
+  </main>
+
+  <script type="module" src="./js/pages/warning-page.js"></script>
+</body>
+</html>

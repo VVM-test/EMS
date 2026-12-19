@@ -1,4 +1,5 @@
 import { CONFIG } from '../config.js';
+import { getTheme, toggleTheme } from '../extras.js';
 import { gasCall, GasApiError } from '../gas-client.js';
 import { ICONS } from '../icons.js';
 import { bannerHtml } from '../ui.js';
@@ -46,10 +47,15 @@ export function renderLoginView(root, ctx) {
               <button type="button" class="topnav-link ${isStu ? 'active' : ''}" data-mode="student">Student Portal</button>
               <button type="button" class="topnav-link ${!isStu ? 'active' : ''}" data-mode="admin">Admin Console</button>
             </nav>
-            <button type="button" class="btn btn-ghost btn-xs" id="btn-ping" ${state.checking ? 'disabled' : ''}>
-              ${ICONS.refresh(state.checking ? 'icon-sm spin' : 'icon-sm')}
-              Check Service
-            </button>
+            <div class="flex items-center gap-2">
+              <button type="button" class="icon-btn" id="login-theme" aria-label="Toggle color theme" title="${getTheme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}">
+                ${getTheme() === 'dark' ? ICONS.sun('icon-sm') : ICONS.moon('icon-sm')}
+              </button>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-ping" ${state.checking ? 'disabled' : ''}>
+                ${ICONS.refresh(state.checking ? 'icon-sm spin' : 'icon-sm')}
+                Check Service
+              </button>
+            </div>
           </div>
         </header>
 
@@ -120,7 +126,7 @@ export function renderLoginView(root, ctx) {
                 </form>
 
                 <p class="text-xs text-muted mt-5" style="line-height:1.55;">
-                  Credentials are verified server-side. Repeated failed sign-in attempts temporarily lock access for 10 minutes.
+                  Step 1 verifies your password server-side. Step 2 requires signing in with Google to confirm your contact email ID before entering the portal.
                 </p>
               </div>
             </div>
@@ -129,7 +135,7 @@ export function renderLoginView(root, ctx) {
 
         <footer class="site-footer">
           <div class="site-footer-inner">
-            <span>${esc(CONFIG.INSTITUTION_NAME)} · ${esc(CONFIG.APP_NAME)}</span>
+            <span>${esc(CONFIG.INSTITUTION_NAME)} (${esc(CONFIG.INSTITUTION_SHORT)}) · ${esc(CONFIG.DEVELOPED_BY)}</span>
             <span>Compatible with desktop, tablet, and mobile browsers</span>
           </div>
         </footer>
@@ -148,6 +154,11 @@ export function renderLoginView(root, ctx) {
 
     root.querySelector('[data-dismiss="auth-notice"]')?.addEventListener('click', () => {
       ctx.clearAuthNotice();
+      paint();
+    });
+
+    root.querySelector('#login-theme')?.addEventListener('click', () => {
+      toggleTheme();
       paint();
     });
 

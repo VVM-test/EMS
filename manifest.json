@@ -1,10 +1,10 @@
 {
-  "name": "VVM Enterprise LMS",
-  "short_name": "VVM LMS",
-  "description": "Student & Administrator Assessment Portal for Velammal Vidyalaya Mangadu.",
-  "start_url": "./",
+  "name": "VVMG Enterprise Assessment Portal",
+  "short_name": "VVMG Exam",
+  "description": "Serverless mobile-first assessment portal for Velammal Vidyalaya Mangadu (VVMG), engineered by Indian Software Development Association.",
+  "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#f8fafc",
+  "background_color": "#eef2ff",
   "theme_color": "#1e3a5f",
   "icons": [
     {
