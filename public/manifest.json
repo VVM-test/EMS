@@ -1,0 +1,21 @@
+{
+  "name": "VVM Enterprise LMS",
+  "short_name": "VVM LMS",
+  "description": "Student & Administrator Assessment Portal for Velammal Vidyalaya Mangadu.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e3a5f",
+  "icons": [
+    {
+      "src": "./assets/svg/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "./assets/svg/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml"
+    }
+  ]
+}

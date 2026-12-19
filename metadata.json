@@ -1,0 +1,5 @@
+{
+  "name": "VVM Enterprise LMS",
+  "description": "Production Student & Administrator Assessment Portal for Velammal Vidyalaya Mangadu connected to the deployed Google Apps Script backend.",
+  "requestFramePermissions": []
+}
