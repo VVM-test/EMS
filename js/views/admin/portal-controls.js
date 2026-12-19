@@ -51,7 +51,29 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
   };
 
   async function refreshEmails() {
-    s.emails = listAllLinkedEmails();
+    const map = new Map();
+    listAllLinkedEmails().forEach((row) => {
+      map.set(`${row.rollNumber}||${row.email}`, { ...row, synced: false });
+    });
+    try {
+      const res = await gasCall('admin/students', { op: 'listEmails' }, { token, skipAuthHandler: true });
+      (res.data?.emails || []).forEach((row) => {
+        const key = `${row.rollNumber}||${row.email}`;
+        map.set(key, {
+          rollNumber: row.rollNumber,
+          email: row.email,
+          verified: Boolean(row.verified),
+          addedBy: row.addedBy || 'server',
+          addedAt: row.addedAt || '',
+          synced: true,
+        });
+      });
+    } catch {
+      // Code.gs v1.2.0 or offline — keep local directory.
+    }
+    s.emails = Array.from(map.values()).sort(
+      (a, b) => a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true }) || a.email.localeCompare(b.email),
+    );
     const pairs = await Promise.all(
       s.emails.map(async (row) => [row.email, await hasPasswordCookieForEmail(row.email)]),
     );
@@ -193,7 +215,7 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 style="font-size:16px;">Global Linked Gmail Directory (${s.emails.length})</h2>
-            <p class="text-xs text-muted mt-1">All linked Gmail-to-Roll-Number mappings stored on this browser.</p>
+            <p class="text-xs text-muted mt-1">All linked Gmail-to-Roll-Number mappings synced globally on <code>Code.gs v1.3.0</code> (plus any browser-only entries marked *).</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button type="button" class="btn btn-secondary btn-xs" id="pc-export-emails">${ICONS.download('icon-sm')} Export JSON</button>
@@ -362,12 +384,35 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
             },
           });
           mRoot.querySelector('#pc-imp-run')?.addEventListener('click', async () => {
-            const res = importEmailDirectoryJson(textEl.value);
+            const rawText = textEl.value;
+            const res = importEmailDirectoryJson(rawText);
             if (!res.ok) {
               msgEl.innerHTML = bannerHtml('error', esc(res.error));
               return;
             }
-            s.notice = `Merged linked Gmail directory: ${res.added} added, ${res.skipped} skipped.`;
+            let syncedNote = '';
+            try {
+              const parsed = JSON.parse(rawText);
+              const dir = parsed?.directory && typeof parsed.directory === 'object' ? parsed.directory : parsed;
+              const rows = [];
+              if (dir && typeof dir === 'object') {
+                Object.entries(dir).forEach(([rollNumber, list]) => {
+                  if (!Array.isArray(list)) return;
+                  list.forEach((item) => {
+                    const email = typeof item === 'string' ? item : item?.email;
+                    if (email) rows.push({ rollNumber, email, verified: Boolean(item?.verified), displayName: item?.displayName || '' });
+                  });
+                });
+              }
+              if (rows.length) {
+                const sRes = await gasCall('admin/students', { op: 'bulkImportEmails', rows: rows.slice(0, 500) }, { token, skipAuthHandler: true });
+                const sAdded = (sRes.data?.results || []).filter((r) => r.ok && !r.alreadyLinked).length;
+                syncedNote = ` (Synced ${sAdded} new to server.)`;
+              }
+            } catch {
+              syncedNote = ' (Saved locally; deploy Code.gs v1.3.0 to sync globally.)';
+            }
+            s.notice = `Merged linked Gmail directory: ${res.added} added, ${res.skipped} skipped.${syncedNote}`;
             close();
             await refreshEmails();
           });
@@ -379,7 +424,14 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
       btn.addEventListener('click', async () => {
         const [roll, email] = btn.dataset.pcRm.split('||');
         await unlinkEmailFromStudent(roll, email);
-        s.notice = `Unlinked ${email} from Roll ${roll}.`;
+        let syncedNote = '';
+        try {
+          await gasCall('admin/students', { op: 'unlinkEmail', rollNumber: roll, email }, { token, skipAuthHandler: true });
+          syncedNote = ' (synced globally)';
+        } catch {
+          // ignore on v1.2.0
+        }
+        s.notice = `Unlinked ${email} from Roll ${roll}${syncedNote}.`;
         await refreshEmails();
       });
     });

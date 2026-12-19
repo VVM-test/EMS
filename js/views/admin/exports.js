@@ -61,13 +61,21 @@ export function mountExports(container, { token }) {
           <section class="card card-pad flex" style="flex-direction:column;justify-content:space-between;gap:20px;">
             <div>
               <h2 style="font-size:16px;">Student Roster CSV</h2>
-              <p class="text-sm text-muted mt-1">Exports non-secret student metadata (studentId, rollNumber, name, active status, createdAt, lastLoginAt). Password hashes are never exported.</p>
+              <p class="text-sm text-muted mt-1">Exports non-secret student metadata (studentId, rollNumber, name, contactEmail, active status, createdAt, lastLoginAt). Password hashes are never exported.</p>
             </div>
             <div>
               <button type="button" class="btn btn-secondary" id="exp-students" ${s.busy ? 'disabled' : ''}>${ICONS.download()} ${s.busy === 'students' ? 'Exporting…' : 'Download Students CSV'}</button>
             </div>
           </section>
         </div>
+
+        <section class="card card-pad flex flex-wrap items-center justify-between gap-4">
+          <div style="max-width:560px;">
+            <h2 style="font-size:16px;">Linked Gmail Directory CSV</h2>
+            <p class="text-sm text-muted mt-1">Exports all server-synced student Gmail mappings (rollNumber, studentName, email, verified, addedBy, addedAt) via <code>Code.gs v1.3.0</code>.</p>
+          </div>
+          <button type="button" class="btn btn-secondary" id="exp-emails" ${s.busy ? 'disabled' : ''}>${ICONS.download()} ${s.busy === 'emails' ? 'Exporting…' : 'Download Gmails CSV'}</button>
+        </section>
       </div>
     `;
 
@@ -76,6 +84,7 @@ export function mountExports(container, { token }) {
     container.querySelector('#exp-to')?.addEventListener('change', (e) => { s.to = e.target.value; });
     container.querySelector('#exp-results')?.addEventListener('click', () => void runExport('results'));
     container.querySelector('#exp-students')?.addEventListener('click', () => void runExport('students'));
+    container.querySelector('#exp-emails')?.addEventListener('click', () => void runExport('emails'));
   }
 
   paint();

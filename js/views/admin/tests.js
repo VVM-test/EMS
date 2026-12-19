@@ -4,7 +4,7 @@ import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml } from '../../ui.js';
 import { esc, formatIstDateTime, statusClass } from '../../utils.js';
 
-export function mountTests(container, { token, navigate }) {
+export function mountTests(container, { token, isSuperAdmin, navigate }) {
   const s = {
     tests: [],
     statusFilter: '',
@@ -73,7 +73,7 @@ export function mountTests(container, { token, navigate }) {
           <div class="card-header">
             <div>
               <h2 class="text-sm fw-600" style="font-size:16px;">${s.editingId ? `Editing ${esc(s.editingId)} (v${s.expectedVersion})${s.editingStatus ? ` · <span class="${statusClass(s.editingStatus)}">${esc(s.editingStatus)}</span>` : ''}` : 'New Test Draft'}</h2>
-              ${s.locked ? `<p class="text-xs st-warn mt-1">Attached to an active schedule — content is locked until closed or cancelled.</p>` : ''}
+              ${s.locked ? `<p class="text-xs st-warn mt-1">${isSuperAdmin ? 'Attached to an active schedule — Super Admin override enabled.' : 'Attached to an active schedule — content is locked until closed or cancelled.'}</p>` : ''}
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <button type="button" class="btn btn-secondary btn-xs" id="t-exp-q" ${!s.questionsText.trim() ? 'disabled' : ''}>${ICONS.download('icon-sm')} Export Q</button>
@@ -287,7 +287,7 @@ export function mountTests(container, { token, navigate }) {
     container.querySelector('#t-validate')?.addEventListener('click', async () => {
       s.busy = 'validate'; s.error = null; s.notice = null; paint();
       try {
-        if ((!s.editingId || s.dirty) && !s.locked) {
+        if ((!s.editingId || s.dirty) && (!s.locked || isSuperAdmin)) {
           if (!s.questionsText.trim() || !s.answersText.trim()) {
             throw new Error('Paste or upload both questions.txt and answers.txt before validating.');
           }

@@ -1,3 +1,4 @@
+import { getPortalSettings } from '../../config.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml } from '../../ui.js';
@@ -30,6 +31,7 @@ export function mountSchedules(container, { token, isSuperAdmin }) {
   function openForm(target = null) {
     const defTest = target?.testId || s.validatedTests[0]?.testId || '';
     const defDur = target?.durationMin || s.validatedTests[0]?.validation?.summary?.durationMin || 60;
+    const defMaxSneak = Number(target?.maxSneakOuts) || getPortalSettings().maxSneakOuts;
     const nowIso = new Date().toISOString();
     const twoHrsIso = new Date(Date.now() + 2 * 3600000).toISOString();
     const defOpen = target ? toIstDatetimeLocal(target.opensAt) : toIstDatetimeLocal(nowIso);
@@ -61,7 +63,10 @@ export function mountSchedules(container, { token, isSuperAdmin }) {
             <div><label class="field-label">Opens at (IST)</label><input class="input" type="datetime-local" name="opensAt" value="${esc(defOpen)}" required /></div>
             <div><label class="field-label">Closes at (IST)</label><input class="input" type="datetime-local" name="closesAt" value="${esc(defClose)}" required /></div>
           </div>
-          <div><label class="field-label">Duration (minutes)</label><input class="input tabular" type="number" min="1" max="300" name="durationMin" value="${defDur}" required /></div>
+          <div class="grid-2">
+            <div><label class="field-label">Duration (minutes)</label><input class="input tabular" type="number" min="1" max="300" name="durationMin" value="${defDur}" required /></div>
+            <div><label class="field-label">Max Sneak-Outs (1–20)</label><input class="input tabular" type="number" min="1" max="20" name="maxSneakOuts" value="${defMaxSneak}" required /></div>
+          </div>
           ${!target ? `<label class="flex items-center gap-2 text-sm"><input type="checkbox" name="enabled" checked /> Enable automatic publishing and student access</label>` : ''}
           <div class="modal-foot">
             <button type="button" class="btn btn-secondary" data-cancel-sch>Cancel</button>
@@ -76,11 +81,12 @@ export function mountSchedules(container, { token, isSuperAdmin }) {
           const fd = new FormData(e.target);
           s.error = null; s.notice = null;
           try {
+            const maxSneakOuts = Math.min(20, Math.max(1, Number(fd.get('maxSneakOuts')) || getPortalSettings().maxSneakOuts));
             if (target) {
-              await gasCall('admin/schedules', { op: 'reschedule', scheduleId: target.scheduleId, opensAt: fd.get('opensAt'), closesAt: fd.get('closesAt'), durationMin: Number(fd.get('durationMin')) }, { token });
-              s.notice = `Rescheduled ${target.scheduleId}.`;
+              await gasCall('admin/schedules', { op: 'reschedule', scheduleId: target.scheduleId, opensAt: fd.get('opensAt'), closesAt: fd.get('closesAt'), durationMin: Number(fd.get('durationMin')), maxSneakOuts }, { token });
+              s.notice = `Updated ${target.scheduleId}.`;
             } else {
-              await gasCall('admin/schedules', { op: 'create', testId: fd.get('testId'), opensAt: fd.get('opensAt'), closesAt: fd.get('closesAt'), durationMin: Number(fd.get('durationMin')), enabled: fd.get('enabled') === 'on' }, { token });
+              await gasCall('admin/schedules', { op: 'create', testId: fd.get('testId'), opensAt: fd.get('opensAt'), closesAt: fd.get('closesAt'), durationMin: Number(fd.get('durationMin')), maxSneakOuts, enabled: fd.get('enabled') === 'on' }, { token });
               s.notice = 'Examination schedule created.';
             }
             close();
@@ -192,7 +198,10 @@ export function mountSchedules(container, { token, isSuperAdmin }) {
                   ${x.lastError ? `<div class="text-xs st-err mt-1">${esc(x.lastError)}</div>` : ''}
                 </td>
                 <td class="text-xs tabular" style="white-space:nowrap;"><div>${esc(x.opensAtIst)}</div><div class="text-muted">to ${esc(x.closesAtIst)}</div></td>
-                <td class="text-right mono tabular">${x.durationMin}m</td>
+                <td class="text-right mono tabular">
+                  <div>${x.durationMin}m</div>
+                  <div class="text-xs text-muted">${Number(x.maxSneakOuts) || getPortalSettings().maxSneakOuts} max switches</div>
+                </td>
                 <td class="text-xs fw-600 ${statusClass(x.status)}">${esc(x.status)}</td>
                 <td class="text-right" style="white-space:nowrap;">
                   <div class="inline-flex items-center gap-3">

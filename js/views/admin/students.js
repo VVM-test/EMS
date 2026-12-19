@@ -27,6 +27,36 @@ export function mountStudents(container, { token }) {
     notice: null,
   };
 
+  function mergedEmailsFor(st) {
+    const map = new Map();
+    const serverList = Array.isArray(st?.linkedEmails) ? st.linkedEmails : [];
+    serverList.forEach((e) => {
+      const email = String(typeof e === 'string' ? e : e?.email || '').trim().toLowerCase();
+      if (!email) return;
+      map.set(email, {
+        email,
+        verified: Boolean(typeof e === 'object' && e?.verified),
+        addedBy: (typeof e === 'object' && e?.addedBy) || 'server',
+        addedAt: (typeof e === 'object' && e?.addedAt) || '',
+        synced: true,
+      });
+    });
+    if (st?.contactEmail) {
+      const ce = String(st.contactEmail).trim().toLowerCase();
+      if (ce && !map.has(ce)) {
+        map.set(ce, { email: ce, verified: true, addedBy: 'server', addedAt: '', synced: true });
+      }
+    }
+    getLinkedEmails(st?.rollNumber || '').forEach((e) => {
+      const email = String(e.email || '').trim().toLowerCase();
+      if (!email) return;
+      if (!map.has(email)) {
+        map.set(email, { email, verified: Boolean(e.verified), addedBy: e.addedBy || 'local', addedAt: e.addedAt || '', synced: false });
+      }
+    });
+    return Array.from(map.values());
+  }
+
   async function load() {
     s.loading = true; s.error = null; paint();
     try {
@@ -175,18 +205,38 @@ export function mountStudents(container, { token }) {
             statusEl.innerHTML = bannerHtml('error', esc(msg));
           },
         });
-        mRoot.querySelector('#eimp-run')?.addEventListener('click', () => {
+        mRoot.querySelector('#eimp-run')?.addEventListener('click', async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
           const results = bulkImportEmailsCsv(textEl.value, 'admin_csv');
           if (!results.length) {
+            btn.disabled = false;
             statusEl.innerHTML = bannerHtml('error', 'No valid rows detected. Provide rollNumber,email CSV lines.');
             return;
+          }
+          let serverNote = '';
+          try {
+            const payloadRows = results.filter((r) => r.roll && r.email).map((r) => ({ rollNumber: r.roll, email: r.email }));
+            if (payloadRows.length) {
+              const sRes = await gasCall('admin/students', { op: 'bulkImportEmails', rows: payloadRows }, { token, skipAuthHandler: true });
+              const sAdded = (sRes.data?.results || []).filter((r) => r.ok && !r.alreadyLinked).length;
+              serverNote = ` · Synced to server (${sAdded} new).`;
+            }
+          } catch (syncErr) {
+            if (syncErr?.code !== 'BAD_OP' && syncErr?.code !== 'UNKNOWN_ACTION') {
+              serverNote = ` · Server sync note: ${syncErr.message}`;
+            } else {
+              serverNote = ' · Saved on this browser (deploy Code.gs v1.3.0 to sync globally).';
+            }
+          } finally {
+            btn.disabled = false;
           }
           const added = results.filter((r) => r.ok && !r.alreadyLinked).length;
           const dupes = results.filter((r) => r.ok && r.alreadyLinked).length;
           const failed = results.filter((r) => !r.ok).length;
           statusEl.innerHTML = `${bannerHtml(
             failed ? 'warning' : 'success',
-            `Linked ${added} new Gmail(s) · ${dupes} already linked · ${failed} failed.`,
+            `Linked ${added} new Gmail(s) · ${dupes} already linked · ${failed} failed${esc(serverNote)}`,
           )}<div class="mt-2 text-xs" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:10px;">${results
             .map(
               (r) =>
@@ -195,7 +245,7 @@ export function mountStudents(container, { token }) {
                 }</div>`,
             )
             .join('')}</div>`;
-          paint();
+          void load();
         });
       },
     });
@@ -265,9 +315,10 @@ export function mountStudents(container, { token }) {
         <tbody>
           ${s.data.items
             .map((st) => {
-              const linked = getLinkedEmails(st.rollNumber);
+              const linked = mergedEmailsFor(st);
               const saved = getUserContactEmail('STUDENT', st.rollNumber);
               const primaryEmail = st.contactEmail || linked[0]?.email || saved?.email || '';
+              const hasUnsynced = linked.some((e) => !e.synced) || (!st.contactEmail && Boolean(saved?.email));
               return `<tr>
                 <td class="mono text-xs fw-600">${esc(st.rollNumber)}</td>
                 <td>
@@ -275,7 +326,7 @@ export function mountStudents(container, { token }) {
                     <span>${esc(st.name)}</span>
                     <span class="email-count-badge ${linked.length >= maxEmails ? 'full' : ''}" title="${linked.length} of ${maxEmails} Gmail accounts linked">${linked.length}/${maxEmails} Gmail</span>
                   </div>
-                  ${primaryEmail ? `<div class="text-xs text-muted mono truncate" style="max-width:260px;" title="${esc(linked.map((e) => e.email).join(', ') || primaryEmail)}">${esc(primaryEmail)}${linked.length > 1 ? ` +${linked.length - 1} more` : ''}${!st.contactEmail ? '*' : ''}</div>` : ''}
+                  ${primaryEmail ? `<div class="text-xs text-muted mono truncate" style="max-width:260px;" title="${esc(linked.map((e) => e.email).join(', ') || primaryEmail)}">${esc(primaryEmail)}${linked.length > 1 ? ` +${linked.length - 1} more` : ''}${hasUnsynced ? '*' : ''}</div>` : ''}
                 </td>
                 <td class="text-xs fw-600 ${st.active ? 'st-ok' : 'st-neutral'}">${st.active ? 'ACTIVE' : 'INACTIVE'}</td>
                 <td class="text-xs text-muted tabular" style="white-space:nowrap;">${esc(formatIstDateTime(st.lastLoginAt))}</td>
@@ -293,7 +344,7 @@ export function mountStudents(container, { token }) {
             .join('')}
         </tbody>
       </table></div>${paginationHtml(s.data.page, s.data.pageSize, s.data.total)}</div>
-      ${bannerHtml('info', `Each student can link up to <strong>${maxEmails} Gmail accounts</strong> for Sign in with Google. Entries marked <strong>*</strong> are stored in this browser (under <code>Code.gs v1.2.0</code>).`)}`;
+      ${bannerHtml('info', `Each student can link up to <strong>${maxEmails} Gmail accounts</strong> for Sign in with Google. Changes sync globally on <code>Code.gs v1.3.0</code> (entries marked <strong>*</strong> are stored on this browser only).`)}`;
     }
 
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${toolbar}${table}</div>`;
@@ -343,8 +394,9 @@ export function mountStudents(container, { token }) {
     });
 
     async function openManageEmailsModal(st) {
+      let currentStu = st;
       const renderInner = async (mRoot, close, msg = null) => {
-        const list = getLinkedEmails(st.rollNumber);
+        const list = mergedEmailsFor(currentStu);
         const cookieFlags = await Promise.all(list.map((e) => hasPasswordCookieForEmail(e.email)));
         const full = list.length >= maxEmails;
         const rowsHtml = list.length
@@ -355,6 +407,7 @@ export function mountStudents(container, { token }) {
                     <div class="mono text-xs fw-600 truncate">${esc(entry.email)}</div>
                     <div class="text-xs text-muted mt-1">
                       ${entry.verified ? '<span class="st-ok fw-500">Google Verified</span>' : 'Pre-linked by Admin'}
+                      ${entry.synced ? ' · Synced' : ' · Local*'}
                       ${cookieFlags[idx] ? ' · <span class="fw-500">Cookie Saved</span>' : ''}
                     </div>
                   </div>
@@ -393,35 +446,64 @@ export function mountStudents(container, { token }) {
           paint();
         });
         body.querySelector('#btn-clear-stu-cookies')?.addEventListener('click', async () => {
-          await clearAllPasswordCookiesForStudent(st.rollNumber);
-          await renderInner(mRoot, close, { type: 'success', text: `Cleared saved login cookies for ${st.rollNumber} on this device.` });
+          await clearAllPasswordCookiesForStudent(currentStu.rollNumber);
+          await renderInner(mRoot, close, { type: 'success', text: `Cleared saved login cookies for ${currentStu.rollNumber} on this device.` });
         });
         body.querySelector('#btn-unlock-stu-locks')?.addEventListener('click', async () => {
-          const count = clearLocalAttemptLocksForRoll(st.rollNumber);
+          const count = clearLocalAttemptLocksForRoll(currentStu.rollNumber);
           await renderInner(mRoot, close, {
             type: 'info',
-            text: count ? `Cleared ${count} local attempt lock(s) for ${st.rollNumber} on this browser.` : `No local attempt locks found for ${st.rollNumber} on this browser.`,
+            text: count ? `Cleared ${count} local attempt lock(s) for ${currentStu.rollNumber} on this browser.` : `No local attempt locks found for ${currentStu.rollNumber} on this browser.`,
           });
         });
         body.querySelectorAll('[data-rm-email]').forEach((btn) => {
           btn.addEventListener('click', async () => {
-            await unlinkEmailFromStudent(st.rollNumber, btn.dataset.rmEmail);
+            const emailVal = btn.dataset.rmEmail;
+            await unlinkEmailFromStudent(currentStu.rollNumber, emailVal);
+            let syncedNote = '';
+            try {
+              const sRes = await gasCall('admin/students', { op: 'unlinkEmail', studentId: currentStu.studentId, email: emailVal }, { token, skipAuthHandler: true });
+              if (sRes.data?.student) {
+                currentStu = sRes.data.student;
+                const idx = s.data.items.findIndex((x) => x.studentId === currentStu.studentId);
+                if (idx >= 0) s.data.items[idx] = currentStu;
+                syncedNote = ' (synced globally)';
+              }
+            } catch {
+              // keep local removal on v1.2.0
+            }
             paint();
-            await renderInner(mRoot, close, { type: 'info', text: `Removed ${btn.dataset.rmEmail}.` });
+            await renderInner(mRoot, close, { type: 'info', text: `Removed ${emailVal}${syncedNote}.` });
           });
         });
         body.querySelector('#add-email-form')?.addEventListener('submit', async (ev) => {
           ev.preventDefault();
-          const emailVal = String(new FormData(ev.target).get('email') || '').trim();
-          const res = linkEmailToStudent(st.rollNumber, emailVal, { addedBy: 'admin', verified: false });
-          if (!res.ok) {
-            await renderInner(mRoot, close, { type: 'error', text: res.error });
+          const emailVal = String(new FormData(ev.target).get('email') || '').trim().toLowerCase();
+          const localRes = linkEmailToStudent(currentStu.rollNumber, emailVal, { addedBy: 'admin', verified: false });
+          if (!localRes.ok) {
+            await renderInner(mRoot, close, { type: 'error', text: localRes.error });
             return;
+          }
+          let syncedNote = '';
+          try {
+            const sRes = await gasCall('admin/students', { op: 'linkEmail', studentId: currentStu.studentId, email: emailVal, verified: false }, { token, skipAuthHandler: true });
+            if (sRes.data?.student) {
+              currentStu = sRes.data.student;
+              const idx = s.data.items.findIndex((x) => x.studentId === currentStu.studentId);
+              if (idx >= 0) s.data.items[idx] = currentStu;
+              syncedNote = ' (synced globally)';
+            }
+          } catch (syncErr) {
+            if (syncErr?.code === 'EMAIL_LINK_ERROR') {
+              await unlinkEmailFromStudent(currentStu.rollNumber, emailVal);
+              await renderInner(mRoot, close, { type: 'error', text: syncErr.message });
+              return;
+            }
           }
           paint();
           await renderInner(mRoot, close, {
             type: 'success',
-            text: res.alreadyLinked ? `${emailVal} is already linked.` : `Added ${emailVal} for Roll ${st.rollNumber}.`,
+            text: localRes.alreadyLinked ? `${emailVal} is already linked${syncedNote}.` : `Added ${emailVal} for Roll ${currentStu.rollNumber}${syncedNote}.`,
           });
         });
       };
@@ -448,7 +530,7 @@ export function mountStudents(container, { token }) {
         try {
           const res = await gasCall('admin/students', { op: 'history', studentId: b.dataset.hist }, { token });
           const h = res.data;
-          const linked = getLinkedEmails(h.student.rollNumber);
+          const linked = mergedEmailsFor(h.student);
           const savedEmail = getUserContactEmail('STUDENT', h.student.rollNumber);
           const fallbackEmail = h.student.contactEmail || savedEmail?.email || '';
           openModal({
@@ -459,7 +541,7 @@ export function mountStudents(container, { token }) {
                 linked.length || fallbackEmail
                   ? `<div class="summary-box text-xs">
                       <div class="flex items-center justify-between">
-                        <span class="text-muted">Linked Gmail Accounts${!h.student.contactEmail ? ' (this browser)' : ''}</span>
+                        <span class="text-muted">Linked Gmail Accounts${linked.every((e) => !e.synced) && !h.student.contactEmail ? ' (this browser)' : ''}</span>
                         <span class="mono fw-600">${linked.length || 1}/${maxEmails}</span>
                       </div>
                       <div class="mono mt-2" style="line-height:1.6;">

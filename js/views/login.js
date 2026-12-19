@@ -291,11 +291,32 @@ export function renderLoginView(root, ctx) {
           }
         }
 
-        if (linkedRoll) {
-          state.identifier = linkedRoll;
-          state.pendingGoogle = { ...gUser, rollNumber: linkedRoll };
+        let resolvedRoll = linkedRoll;
+        if (!resolvedRoll) {
+          try {
+            const lookup = await gasCall(
+              'auth/student/emailLookup',
+              { email: gUser.email },
+              { skipAuthHandler: true },
+            );
+            if (lookup.data?.found && lookup.data?.rollNumber) {
+              resolvedRoll = String(lookup.data.rollNumber).trim().toUpperCase();
+              linkEmailToStudent(resolvedRoll, gUser.email, {
+                displayName: gUser.displayName,
+                addedBy: 'server_lookup',
+                verified: true,
+              });
+            }
+          } catch {
+            // Older Code.gs v1.2.0 or offline lookup — fall through cleanly.
+          }
+        }
+
+        if (resolvedRoll) {
+          state.identifier = resolvedRoll;
+          state.pendingGoogle = { ...gUser, rollNumber: resolvedRoll };
           state.googleBusy = false;
-          state.info = `Google account ${gUser.email} is linked to Roll ${linkedRoll}. Enter your password once on this device to finish signing in and save it for one-tap Google Sign-In.`;
+          state.info = `Google account ${gUser.email} is linked to Roll ${resolvedRoll}. Enter your password once on this device to finish signing in and save it for one-tap Google Sign-In.`;
           paint();
           root.querySelector('#login-pw')?.focus();
           return;

@@ -115,7 +115,7 @@ export function mountResults(container, { token, isSuperAdmin }) {
             .join('')}
         </tbody>
       </table></div>${paginationHtml(s.data.page, s.data.pageSize, s.data.total)}</div>
-      ${anyLocalFallback ? bannerHtml('info', 'Entries marked <strong>*</strong> show contact emails, sneak-out counts, and telemetry recorded on this browser. Your deployed <code>Code.gs v1.2.0</code> does not persist these extra fields across devices.') : ''}`;
+      ${anyLocalFallback ? bannerHtml('info', 'Entries marked <strong>*</strong> show contact emails, sneak-out counts, or telemetry recorded on this browser only. Deploy <code>Code.gs v1.3.0</code> to persist these fields across all devices.') : ''}`;
     }
 
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${filters}${summaryHtml}${table}</div>`;
@@ -142,8 +142,14 @@ export function mountResults(container, { token, isSuperAdmin }) {
           const effReason = d.submission.autoSubmitReason || local?.autoSubmitReason || 'MANUAL';
           const effDevice = d.submission.device || local?.device || '';
           const diag = local?.diagnostics || null;
-          const net = local?.network || null;
-          const sneakLog = Array.isArray(local?.sneakLog) ? local.sneakLog : [];
+          const net = d.submission.network || local?.network || null;
+          const sneakLog = Array.isArray(d.submission.sneakLog) && d.submission.sneakLog.length
+            ? d.submission.sneakLog
+            : Array.isArray(local?.sneakLog) ? local.sneakLog : [];
+          const hasServerNet = Boolean(d.submission.network);
+          const hasServerLog = Array.isArray(d.submission.sneakLog) && d.submission.sneakLog.length > 0;
+          const adminNoteText = d.submission.adminNote || '';
+          const flaggedCleared = Boolean(d.submission.flaggedCleared);
           openModal({
             title: `Submission ${d.submission.submissionId}`,
             wide: true,
@@ -154,7 +160,7 @@ export function mountResults(container, { token, isSuperAdmin }) {
                 <div><div class="text-muted">Score</div><div class="mono fw-600 tabular mt-1">${d.submission.score}/${d.submission.totalMarks} (${d.submission.percentage}%)</div></div>
                 <div><div class="text-muted">Time Taken</div><div class="mono tabular mt-1">${formatDurationSeconds(d.submission.timeTaken)}</div></div>
                 <div><div class="text-muted">Counts</div><div class="mono tabular mt-1">${d.submission.correctCount}✓ / ${d.submission.incorrectCount}✗ / ${d.submission.unansweredCount}—</div></div>
-                <div><div class="text-muted">Sneak-Outs${!hasServerSneak && local ? ' (this browser)' : ''}</div><div class="mono fw-600 tabular mt-1 ${effSneak != null && effMax - effSneak <= 0 ? 'st-err' : effSneak > 0 ? 'st-warn' : ''}">${effSneak != null ? `${effSneak}/${effMax} (${Math.max(0, effMax - effSneak)} left)` : '—'}</div></div>
+                <div><div class="text-muted">Sneak-Outs${!hasServerSneak && local ? ' (this browser)' : ''}</div><div class="mono fw-600 tabular mt-1 ${effSneak != null && effMax - effSneak <= 0 ? 'st-err' : effSneak > 0 ? 'st-warn' : ''}">${effSneak != null ? `${effSneak}/${effMax} (${Math.max(0, effMax - effSneak)} left)` : '—'}${flaggedCleared ? ' · <span class="st-ok">Cleared</span>' : ''}</div></div>
                 <div><div class="text-muted">Submitted Via</div><div class="mono mt-1">${esc(effReason)}</div></div>
                 <div><div class="text-muted">Grading / Verification</div><div class="mono mt-1">${esc(d.submission.gradingSource)} / ${esc(d.submission.verificationStatus)}</div></div>
                 <div><div class="text-muted">Publication Commit</div><div class="mono mt-1">${esc(d.publication?.commitSha?.slice(0, 7) || 'Drive')}</div></div>
@@ -163,7 +169,7 @@ export function mountResults(container, { token, isSuperAdmin }) {
               ${
                 net
                   ? `<div>
-                      <h3 class="text-sm fw-600">Network Telemetry (this browser)</h3>
+                      <h3 class="text-sm fw-600">Network Telemetry${hasServerNet ? '' : ' (this browser)'}</h3>
                       <div class="summary-box grid-3 text-xs mt-2">
                         <div><div class="text-muted">IP Address</div><div class="mono mt-1">${esc(net.ip || '—')}</div></div>
                         <div><div class="text-muted">Location</div><div class="mono mt-1">${esc(net.location || '—')}${net.zip && net.zip !== 'N/A' ? ` (${esc(net.zip)})` : ''}</div></div>
@@ -190,8 +196,25 @@ export function mountResults(container, { token, isSuperAdmin }) {
                     </div>`
                   : ''
               }
-              ${sneakLog.length ? `<div><h3 class="text-sm fw-600">Sneak-Out Event Log (this browser)</h3><ol class="sneak-log">${sneakLog.map((t) => `<li class="mono">${esc(formatSneakLogEntry(t))}</li>`).join('')}</ol></div>` : ''}
+              ${sneakLog.length ? `<div><h3 class="text-sm fw-600">Sneak-Out Event Log${hasServerLog ? '' : ' (this browser)'}</h3><ol class="sneak-log">${sneakLog.map((t) => `<li class="mono">${esc(formatSneakLogEntry(t))}</li>`).join('')}</ol></div>` : ''}
               ${cats.length ? `<div><h3 class="text-sm fw-600">Category breakdown</h3><ul class="list-simple mt-2">${cats.map(([k, v]) => `<li><span>${esc(k)}</span><span class="mono fw-600 tabular">${v.correct}/${v.total}</span></li>`).join('')}</ul></div>` : ''}
+              ${
+                isSuperAdmin
+                  ? `<form id="res-annotate-form" class="summary-box stack-xs">
+                      <div class="text-xs fw-600">Super Admin Note &amp; Flag Status</div>
+                      <textarea class="textarea" rows="2" name="note" maxlength="600" placeholder="Add an administrative remark (never alters the score row)…">${esc(adminNoteText)}</textarea>
+                      <label class="remember-cookie-row">
+                        <input type="checkbox" name="flaggedCleared" ${flaggedCleared ? 'checked' : ''} />
+                        <span>Mark sneak-out / integrity flag as reviewed &amp; cleared</span>
+                      </label>
+                      <div class="flex justify-end">
+                        <button type="submit" class="btn btn-primary btn-xs">${ICONS.save('icon-sm')} Save Note</button>
+                      </div>
+                    </form>`
+                  : adminNoteText || flaggedCleared
+                    ? bannerHtml('info', `${flaggedCleared ? '<strong>Flag reviewed &amp; cleared.</strong> ' : ''}${esc(adminNoteText)}`, { title: 'Administrative note' })
+                    : ''
+              }
               ${bannerHtml('info', esc(d.note))}
               <div class="modal-foot" style="justify-content:space-between;">
                 ${
@@ -204,6 +227,26 @@ export function mountResults(container, { token, isSuperAdmin }) {
             </div>`,
             onMount(mRoot, close) {
               mRoot.querySelector('[data-res-close]')?.addEventListener('click', close);
+              mRoot.querySelector('#res-annotate-form')?.addEventListener('submit', async (ev) => {
+                ev.preventDefault();
+                const fd = new FormData(ev.target);
+                const note = String(fd.get('note') || '').trim();
+                const cleared = fd.get('flaggedCleared') === 'on';
+                try {
+                  await gasCall(
+                    'admin/results',
+                    { op: 'annotate', submissionId: d.submission.submissionId, note, flaggedCleared: cleared },
+                    { token },
+                  );
+                  s.notice = `Saved administrative note for ${d.submission.submissionId}.`;
+                } catch (err) {
+                  s.error = err?.code === 'BAD_OP'
+                    ? 'Deploy Code.gs v1.3.0 to save administrative notes on results.'
+                    : err instanceof Error ? err.message : 'Failed to save note.';
+                }
+                close();
+                void load();
+              });
               mRoot.querySelector('#res-clear-local')?.addEventListener('click', () => {
                 deleteLocalIntegrity(d.submission.submissionId, d.submission.rollNumber, d.submission.testId);
                 s.notice = `Cleared browser-local integrity note for ${d.submission.submissionId}. Google Sheets ledger remains unchanged.`;

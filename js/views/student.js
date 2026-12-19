@@ -548,6 +548,7 @@ export function renderStudentPortal(root, ctx) {
           network = null;
         }
       }
+      const finalLog = sneakTracker ? sneakTracker.getLog() : Array.isArray(ex.sneakLog) ? [...ex.sneakLog] : [];
       const res = await gasCall(
         'student/examinations/submit',
         {
@@ -563,10 +564,12 @@ export function renderStudentPortal(root, ctx) {
           maxSneakOuts: ex.maxSneakOuts || getPortalSettings().maxSneakOuts,
           autoSubmitReason: reason,
           contactEmail,
+          device: deviceInfo,
+          network,
+          sneakLog: finalLog,
         },
         { token },
       );
-      const finalLog = sneakTracker ? sneakTracker.getLog() : Array.isArray(ex.sneakLog) ? [...ex.sneakLog] : [];
       clearAttemptDraft(ex.attempt.attemptId);
       clearExamListeners();
       const maxSneak = ex.maxSneakOuts || getPortalSettings().maxSneakOuts;
@@ -1474,10 +1477,24 @@ export function renderStudentPortal(root, ctx) {
               password: pwVal,
             });
           }
+          let synced = false;
+          try {
+            await gasCall(
+              'auth/google/verify',
+              { email: gUser.email, displayName: gUser.displayName || '' },
+              { token, skipAuthHandler: true },
+            );
+            synced = true;
+          } catch (syncErr) {
+            if (syncErr?.code === 'EMAIL_IN_USE' || syncErr?.code === 'EMAIL_LIMIT_REACHED') {
+              await renderInner(mRoot, close, { type: 'error', text: syncErr.message });
+              return;
+            }
+          }
           paint();
           await renderInner(mRoot, close, {
             type: 'success',
-            text: `Linked ${gUser.email}${savedCookie ? ' and saved encrypted login cookie' : ''}.`,
+            text: `Linked ${gUser.email}${savedCookie ? ' and saved encrypted login cookie' : ''}${synced ? ' (synced globally)' : ''}.`,
           });
         } catch (err) {
           await renderInner(mRoot, close, { type: 'error', text: describeGoogleAuthError(err) });
