@@ -1,0 +1,152 @@
+import { CONFIG } from '../config.js';
+import { ICONS } from '../icons.js';
+import { esc } from '../utils.js';
+import { mountAccounts } from './admin/accounts.js';
+import { mountAnalytics } from './admin/analytics.js';
+import { mountAuditLogs } from './admin/audit-logs.js';
+import { mountBackups } from './admin/backups.js';
+import { mountExports } from './admin/exports.js';
+import { mountIntegrations } from './admin/integrations.js';
+import { mountOverview } from './admin/overview.js';
+import { mountPublishing } from './admin/publishing.js';
+import { mountResults } from './admin/results.js';
+import { mountSchedules } from './admin/schedules.js';
+import { mountStudents } from './admin/students.js';
+import { mountTests } from './admin/tests.js';
+
+const NAV_GROUPS = [
+  {
+    title: 'Operations',
+    items: [
+      { id: 'overview', label: 'Overview', icon: 'dashboard' },
+      { id: 'tests', label: 'Test Workspace', icon: 'fileText' },
+      { id: 'schedules', label: 'Scheduler', icon: 'calendar' },
+      { id: 'publishing', label: 'Publishing', icon: 'branch' },
+      { id: 'students', label: 'Students', icon: 'users' },
+    ],
+  },
+  {
+    title: 'Insights',
+    items: [
+      { id: 'results', label: 'Results', icon: 'clipboard' },
+      { id: 'analytics', label: 'Analytics', icon: 'chart' },
+      { id: 'exports', label: 'Exports', icon: 'download' },
+    ],
+  },
+  {
+    title: 'Administration',
+    items: [
+      { id: 'integrations', label: 'Integrations', icon: 'settings' },
+      { id: 'audit-logs', label: 'Audit Logs', icon: 'scroll' },
+      { id: 'backups', label: 'Backups', icon: 'database', superOnly: true },
+      { id: 'accounts', label: 'Admin Accounts', icon: 'shield', superOnly: true },
+    ],
+  },
+];
+
+export function renderAdminPortal(root, ctx) {
+  const admin = ctx.session.user;
+  const token = ctx.session.token;
+  const isSuperAdmin = ctx.session.role === 'SUPER_ADMIN';
+
+  let section = 'overview';
+  let mobileOpen = false;
+
+  const allItems = NAV_GROUPS.flatMap((g) => g.items);
+
+  function navHtml() {
+    return `
+      <div class="sidebar-head">
+        <span class="brand">${esc(CONFIG.APP_NAME)}</span>
+        <button type="button" class="mobile-menu-btn" data-close-drawer aria-label="Close navigation">${ICONS.x()}</button>
+      </div>
+      <nav class="sidebar-nav" aria-label="Admin navigation">
+        ${NAV_GROUPS.map((g) => {
+          const items = g.items.filter((i) => !i.superOnly || isSuperAdmin);
+          return `<div class="nav-group">
+            <div class="nav-group-title">${esc(g.title)}</div>
+            ${items
+              .map(
+                (i) => `<button type="button" class="nav-item ${section === i.id ? 'active' : ''}" data-nav-id="${i.id}">
+                  ${ICONS[i.icon]()} ${esc(i.label)}
+                </button>`,
+              )
+              .join('')}
+          </div>`;
+        }).join('')}
+      </nav>
+      <div class="sidebar-foot">
+        <div class="text-sm fw-600 truncate">${esc(admin.displayName)}</div>
+        <div class="text-xs text-muted">${esc(admin.username)} · ${isSuperAdmin ? 'Super Admin' : 'Admin'}</div>
+        <button type="button" class="btn btn-ghost w-full mt-3" data-logout>${ICONS.logout('icon-sm')} Sign Out</button>
+      </div>
+    `;
+  }
+
+  function mountModule(container) {
+    const props = { token, isSuperAdmin, currentAdminId: admin.adminId, navigate };
+    switch (section) {
+      case 'overview': mountOverview(container, props); break;
+      case 'tests': mountTests(container, props); break;
+      case 'publishing': mountPublishing(container, props); break;
+      case 'schedules': mountSchedules(container, props); break;
+      case 'students': mountStudents(container, props); break;
+      case 'results': mountResults(container, props); break;
+      case 'analytics': mountAnalytics(container, props); break;
+      case 'exports': mountExports(container, props); break;
+      case 'integrations': mountIntegrations(container, props); break;
+      case 'audit-logs': mountAuditLogs(container, props); break;
+      case 'backups':
+        if (isSuperAdmin) mountBackups(container, props);
+        else mountOverview(container, props);
+        break;
+      case 'accounts':
+        if (isSuperAdmin) mountAccounts(container, props);
+        else mountOverview(container, props);
+        break;
+      default: mountOverview(container, props);
+    }
+  }
+
+  function navigate(id) {
+    const target = allItems.find((i) => i.id === id);
+    if (target?.superOnly && !isSuperAdmin) return;
+    section = id;
+    mobileOpen = false;
+    paint();
+  }
+
+  function paint() {
+    const activeLabel = allItems.find((i) => i.id === section)?.label || 'Overview';
+
+    root.innerHTML = `
+      <div class="admin-shell">
+        <aside class="admin-sidebar">${navHtml()}</aside>
+        ${mobileOpen ? `<div class="drawer-backdrop" id="adm-drawer-bg"><aside class="drawer-panel">${navHtml()}</aside></div>` : ''}
+        <div class="admin-main-col">
+          <header class="admin-topbar">
+            <div class="flex items-center gap-3">
+              <button type="button" class="mobile-menu-btn" id="adm-menu-btn" aria-label="Open menu">${ICONS.menu()}</button>
+              <p class="text-sm text-muted truncate">Admin Console <span style="margin:0 6px;color:var(--border-strong);">/</span> <strong style="color:var(--text);">${esc(activeLabel)}</strong></p>
+            </div>
+            <span class="text-xs text-muted hide-mobile">${isSuperAdmin ? 'Super Admin' : 'Admin'} · ${esc(CONFIG.INSTITUTION_SHORT)}</span>
+          </header>
+          <main class="admin-content" id="admin-module-root"></main>
+        </div>
+      </div>
+    `;
+
+    root.querySelector('#adm-menu-btn')?.addEventListener('click', () => { mobileOpen = true; paint(); });
+    root.querySelectorAll('[data-close-drawer]').forEach((b) => b.addEventListener('click', () => { mobileOpen = false; paint(); }));
+    root.querySelector('#adm-drawer-bg')?.addEventListener('click', (e) => {
+      if (e.target.id === 'adm-drawer-bg') { mobileOpen = false; paint(); }
+    });
+    root.querySelectorAll('[data-nav-id]').forEach((b) => b.addEventListener('click', () => navigate(b.dataset.navId)));
+    root.querySelectorAll('[data-logout]').forEach((b) => b.addEventListener('click', () => void ctx.logout()));
+
+    mountModule(root.querySelector('#admin-module-root'));
+  }
+
+  paint();
+  return () => {};
+}

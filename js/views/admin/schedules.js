@@ -1,0 +1,162 @@
+import { gasCall } from '../../gas-client.js';
+import { ICONS } from '../../icons.js';
+import { bannerHtml, emptyStateHtml, loadingRowsHtml, openModal, pageHeaderHtml } from '../../ui.js';
+import { esc, statusClass, toIstDatetimeLocal } from '../../utils.js';
+
+export function mountSchedules(container, { token }) {
+  const s = { schedules: [], validatedTests: [], view: 'upcoming', loading: true, busy: null, error: null, notice: null };
+
+  async function load() {
+    s.loading = true; s.error = null; paint();
+    try {
+      const [sr, tr] = await Promise.all([
+        gasCall('admin/schedules', { op: 'list', view: s.view }, { token }),
+        gasCall('admin/tests', { op: 'list', status: 'VALIDATED' }, { token }),
+      ]);
+      s.schedules = sr.data.schedules || [];
+      s.validatedTests = tr.data.tests || [];
+    } catch (err) {
+      s.error = err instanceof Error ? err.message : 'Failed to load schedules.';
+    } finally {
+      s.loading = false; paint();
+    }
+  }
+
+  function openForm(target = null) {
+    const defTest = target?.testId || s.validatedTests[0]?.testId || '';
+    const defDur = target?.durationMin || s.validatedTests[0]?.validation?.summary?.durationMin || 60;
+    const defOpen = target ? toIstDatetimeLocal(target.opensAt) : '';
+    const defClose = target ? toIstDatetimeLocal(target.closesAt) : '';
+
+    openModal({
+      title: target ? `Reschedule ${target.scheduleId}` : 'Schedule Examination',
+      description: 'Times are interpreted in Asia/Kolkata (IST).',
+      bodyHtml: `
+        <form id="sch-form" class="stack-sm">
+          ${
+            !target
+              ? `<div><label class="field-label">Validated test</label>
+                  <select class="select" name="testId" required>
+                    <option value="">Select a validated test…</option>
+                    ${s.validatedTests.map((t) => `<option value="${esc(t.testId)}" ${t.testId === defTest ? 'selected' : ''}>${esc(t.title)} (${esc(t.testId)})</option>`).join('')}
+                  </select>
+                </div>`
+              : ''
+          }
+          <div class="grid-2">
+            <div><label class="field-label">Opens at (IST)</label><input class="input" type="datetime-local" name="opensAt" value="${esc(defOpen)}" required /></div>
+            <div><label class="field-label">Closes at (IST)</label><input class="input" type="datetime-local" name="closesAt" value="${esc(defClose)}" required /></div>
+          </div>
+          <div><label class="field-label">Duration (minutes)</label><input class="input tabular" type="number" min="1" max="300" name="durationMin" value="${defDur}" required /></div>
+          ${!target ? `<label class="flex items-center gap-2 text-sm"><input type="checkbox" name="enabled" checked /> Enable automatic publishing and student access</label>` : ''}
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary" data-cancel-sch>Cancel</button>
+            <button type="submit" class="btn btn-primary">${target ? 'Save Changes' : 'Create Schedule'}</button>
+          </div>
+        </form>
+      `,
+      onMount(mRoot, close) {
+        mRoot.querySelector('[data-cancel-sch]')?.addEventListener('click', close);
+        mRoot.querySelector('#sch-form')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          s.error = null; s.notice = null;
+          try {
+            if (target) {
+              await gasCall('admin/schedules', { op: 'reschedule', scheduleId: target.scheduleId, opensAt: fd.get('opensAt'), closesAt: fd.get('closesAt'), durationMin: Number(fd.get('durationMin')) }, { token });
+              s.notice = `Rescheduled ${target.scheduleId}.`;
+            } else {
+              await gasCall('admin/schedules', { op: 'create', testId: fd.get('testId'), opensAt: fd.get('opensAt'), closesAt: fd.get('closesAt'), durationMin: Number(fd.get('durationMin')), enabled: fd.get('enabled') === 'on' }, { token });
+              s.notice = 'Examination schedule created.';
+            }
+            close();
+            void load();
+          } catch (err) {
+            s.error = err instanceof Error ? err.message : 'Could not save schedule.';
+            close();
+            paint();
+          }
+        });
+      },
+    });
+  }
+
+  async function runOp(scheduleId, op, extra = {}) {
+    s.busy = scheduleId; s.error = null; s.notice = null; paint();
+    try {
+      await gasCall('admin/schedules', { op, scheduleId, ...extra }, { token });
+      s.notice = `Updated schedule ${scheduleId}.`;
+      void load();
+    } catch (err) {
+      s.error = err instanceof Error ? err.message : 'Schedule update failed.';
+    } finally {
+      s.busy = null; paint();
+    }
+  }
+
+  function paint() {
+    const header = pageHeaderHtml({
+      title: 'Examination Scheduler',
+      description: 'Manage opening windows, durations, automated publishing lead time, and lifecycle transitions (IST).',
+      actionsHtml: `
+        <button type="button" class="btn btn-secondary btn-xs" id="sch-refresh">${ICONS.refresh(s.loading ? 'icon-sm spin' : 'icon-sm')} Refresh</button>
+        <button type="button" class="btn btn-primary btn-xs" id="sch-new">${ICONS.plus('icon-sm')} Schedule Exam</button>
+      `,
+    });
+
+    const tabs = `<div class="segmented">
+      ${[
+        ['upcoming', 'Upcoming / Active'],
+        ['all', 'All'],
+        ['past', 'Past / Closed'],
+      ]
+        .map(([v, lbl]) => `<button type="button" class="seg-btn ${s.view === v ? 'active' : ''}" data-view="${v}">${lbl}</button>`)
+        .join('')}
+    </div>`;
+
+    let table = '';
+    if (s.loading) table = loadingRowsHtml(4);
+    else if (s.schedules.length === 0) {
+      table = emptyStateHtml('No schedules in this view', 'Only validated tests can be scheduled. DB-en holds one published test at a time, so schedules cannot overlap.');
+    } else {
+      table = `<div class="table-wrap"><div class="table-scroll"><table class="data-table">
+        <thead><tr><th>Examination</th><th>Window (IST)</th><th class="text-right">Duration</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+        <tbody>
+          ${s.schedules
+            .map(
+              (x) => `<tr>
+                <td>
+                  <div class="fw-500">${esc(x.testTitle)}</div>
+                  <div class="mono text-xs text-muted">${esc(x.scheduleId)} · ${x.enabled ? 'Enabled' : 'Disabled'}</div>
+                  ${x.lastError ? `<div class="text-xs st-err mt-1">${esc(x.lastError)}</div>` : ''}
+                </td>
+                <td class="text-xs tabular" style="white-space:nowrap;"><div>${esc(x.opensAtIst)}</div><div class="text-muted">to ${esc(x.closesAtIst)}</div></td>
+                <td class="text-right mono tabular">${x.durationMin}m</td>
+                <td class="text-xs fw-600 ${statusClass(x.status)}">${esc(x.status)}</td>
+                <td class="text-right" style="white-space:nowrap;">
+                  <div class="inline-flex items-center gap-3">
+                    ${['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].includes(x.status) ? `<button type="button" class="btn-link" data-edit="${esc(x.scheduleId)}">Edit</button>` : ''}
+                    ${['SCHEDULED', 'PUBLISHED', 'AVAILABLE'].includes(x.status) ? `<button type="button" class="btn-link muted" data-toggle="${esc(x.scheduleId)}" data-en="${!x.enabled}">${x.enabled ? 'Disable' : 'Enable'}</button>` : ''}
+                    ${x.status === 'AVAILABLE' ? `<button type="button" class="btn-link warn" data-op="closeNow" data-id="${esc(x.scheduleId)}">Close Now</button>` : ''}
+                    ${['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].includes(x.status) ? `<button type="button" class="btn-link err" data-op="cancel" data-id="${esc(x.scheduleId)}">Cancel</button>` : ''}
+                    ${['CLOSED', 'CANCELLED'].includes(x.status) ? `<button type="button" class="btn-link muted" data-op="archive" data-id="${esc(x.scheduleId)}">Archive</button>` : ''}
+                  </div>
+                </td>
+              </tr>`,
+            )
+            .join('')}
+        </tbody>
+      </table></div></div>`;
+    }
+
+    container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}<div class="stack-sm">${tabs}${table}</div></div>`;
+    container.querySelector('#sch-refresh')?.addEventListener('click', () => void load());
+    container.querySelector('#sch-new')?.addEventListener('click', () => openForm(null));
+    container.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { s.view = b.dataset.view; void load(); }));
+    container.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => openForm(s.schedules.find((x) => x.scheduleId === b.dataset.edit))));
+    container.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => void runOp(b.dataset.toggle, 'setEnabled', { enabled: b.dataset.en === 'true' })));
+    container.querySelectorAll('[data-op]').forEach((b) => b.addEventListener('click', () => void runOp(b.dataset.id, b.dataset.op)));
+  }
+
+  void load();
+}

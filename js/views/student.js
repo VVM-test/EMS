@@ -1,0 +1,844 @@
+import { CONFIG } from '../config.js';
+import { gasCall, getServerNowMs } from '../gas-client.js';
+import { ICONS } from '../icons.js';
+import { fetchAndVerifyExamBundle, gradeExamInMemory } from '../parser.js';
+import { clearAttemptDraft, loadAttemptDraft, saveAttemptDraft } from '../storage.js';
+import {
+  bannerHtml,
+  emptyStateHtml,
+  loadingRowsHtml,
+  openModal,
+  pageHeaderHtml,
+} from '../ui.js';
+import { esc, formatDurationSeconds, formatIstDateTime, statusClass } from '../utils.js';
+
+export function renderStudentPortal(root, ctx) {
+  const session = ctx.session;
+  const student = session.user;
+  const token = session.token;
+
+  const state = {
+    tab: 'exams',
+    exams: [],
+    results: [],
+    loadingExams: true,
+    loadingResults: false,
+    error: null,
+    receipt: null, // { data, duplicate }
+    active: null,  // { title, attempt, bundle, idx, answers, marked, scratchpads, fontScale, filter, tabSwitches, submitError, submitting }
+  };
+
+  let timerId = null;
+  let keyHandler = null;
+  let visHandler = null;
+  let unloadHandler = null;
+  let autoSubmitted = false;
+  let submitLocked = false;
+  let disposed = false;
+
+  function clearExamListeners() {
+    if (timerId) { window.clearInterval(timerId); timerId = null; }
+    if (keyHandler) { window.removeEventListener('keydown', keyHandler); keyHandler = null; }
+    if (visHandler) { document.removeEventListener('visibilitychange', visHandler); visHandler = null; }
+    if (unloadHandler) { window.removeEventListener('beforeunload', unloadHandler); unloadHandler = null; }
+  }
+
+  async function loadExams() {
+    state.loadingExams = true;
+    state.error = null;
+    if (!state.active) paint();
+    try {
+      const res = await gasCall('student/examinations', {}, { token });
+      if (disposed) return;
+      state.exams = res.data.exams || [];
+    } catch (err) {
+      if (disposed) return;
+      state.error = err instanceof Error ? err.message : 'Could not load examinations.';
+    } finally {
+      if (!disposed) {
+        state.loadingExams = false;
+        if (!state.active) paint();
+      }
+    }
+  }
+
+  async function loadResults() {
+    state.loadingResults = true;
+    state.error = null;
+    if (!state.active) paint();
+    try {
+      const res = await gasCall('student/results', {}, { token });
+      if (disposed) return;
+      state.results = res.data.results || [];
+    } catch (err) {
+      if (disposed) return;
+      state.error = err instanceof Error ? err.message : 'Could not load your results.';
+    } finally {
+      if (!disposed) {
+        state.loadingResults = false;
+        if (!state.active) paint();
+      }
+    }
+  }
+
+  function renderReceipt() {
+    const r = state.receipt.data;
+    const dup = state.receipt.duplicate;
+    const pct = Number(r.percentage || 0);
+    const cats = Object.entries(r.categoryBreakdown || {});
+
+    return `
+      <div class="receipt-wrap stack">
+        <button type="button" class="btn-link muted inline-flex items-center gap-1" id="btn-receipt-back">
+          ${ICONS.arrowLeft('icon-sm')} Back to Examinations
+        </button>
+
+        <section class="card card-pad">
+          <div class="flex flex-wrap items-start justify-between gap-4" style="padding-bottom:20px;border-bottom:1px solid var(--border);">
+            <div>
+              <p class="text-xs fw-600 st-ok inline-flex items-center gap-1">
+                ${ICONS.checkCircle('icon-sm')}
+                ${dup ? 'Existing submission retrieved' : 'Submission recorded'} · <span style="color:var(--text-secondary)">${esc(r.submissionStatus)}</span>
+              </p>
+              <h1 style="font-size:24px;margin-top:8px;">${esc(r.testTitle || 'Examination Result Receipt')}</h1>
+              <p class="text-sm text-muted mt-1">${esc(r.studentName)} · Roll ${esc(r.rollNumber)} · ${esc(formatIstDateTime(r.submittedAt))}</p>
+            </div>
+            <div class="text-right">
+              <div class="score-big">${r.score}/${r.totalMarks}</div>
+              <div class="mono text-sm fw-600 ${pct >= 40 ? 'st-ok' : 'st-warn'}">${pct.toFixed(1)}%</div>
+            </div>
+          </div>
+
+          <div class="grid-3" style="padding:20px 0;border-bottom:1px solid var(--border);">
+            <div>
+              <p class="text-xs text-muted">Correct</p>
+              <p class="mono fw-700 st-ok tabular mt-1" style="font-size:22px;">${r.correctCount}</p>
+            </div>
+            <div>
+              <p class="text-xs text-muted">Incorrect</p>
+              <p class="mono fw-700 st-err tabular mt-1" style="font-size:22px;">${r.incorrectCount}</p>
+            </div>
+            <div>
+              <p class="text-xs text-muted">Unanswered</p>
+              <p class="mono fw-700 tabular mt-1" style="font-size:22px;">${r.unansweredCount}</p>
+            </div>
+          </div>
+
+          ${
+            cats.length > 0
+              ? `
+            <div class="mt-5">
+              <h2 class="text-sm fw-600">Category breakdown</h2>
+              <div class="table-scroll mt-3">
+                <table class="data-table compact">
+                  <thead>
+                    <tr>
+                      <th>Category</th>
+                      <th class="text-right">Correct</th>
+                      <th class="text-right">Total</th>
+                      <th class="text-right">Accuracy</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${cats
+                      .map(([cat, s]) => {
+                        const acc = s.total > 0 ? (s.correct / s.total) * 100 : 0;
+                        return `<tr>
+                          <td class="fw-500">${esc(cat)}</td>
+                          <td class="text-right mono tabular">${s.correct}</td>
+                          <td class="text-right mono tabular">${s.total}</td>
+                          <td class="text-right mono tabular fw-600">${acc.toFixed(1)}%</td>
+                        </tr>`;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+              : ''
+          }
+
+          <div class="flex flex-wrap justify-between gap-2 text-xs text-muted mt-6" style="padding-top:16px;border-top:1px solid var(--border);">
+            <span class="mono tabular">Receipt ID: ${esc(r.submissionId)}</span>
+            <span class="inline-flex items-center gap-1">${ICONS.clock('icon-sm')} Grading source: <span class="mono">${esc(r.gradingSource)}</span> · Verification: <span class="mono">${esc(r.verificationStatus)}</span></span>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  function renderPaletteHtml(ex) {
+    const questions = ex.bundle.questions;
+    const answered = questions.filter((q) => (ex.answers[q.number] || '').trim()).length;
+    const filtered = questions
+      .map((q, idx) => ({ q, idx }))
+      .filter(({ q }) => {
+        const isAns = Boolean((ex.answers[q.number] || '').trim());
+        const isMark = ex.marked.has(q.number);
+        if (ex.filter === 'unanswered') return !isAns;
+        if (ex.filter === 'marked') return isMark;
+        return true;
+      });
+
+    return `
+      <div class="stack-sm">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm fw-600">Question palette</h2>
+          <span class="mono text-xs text-muted tabular">${answered}/${questions.length}</span>
+        </div>
+        <div class="segmented cols-3">
+          ${[
+            ['all', 'All'],
+            ['unanswered', 'Blank'],
+            ['marked', 'Marked'],
+          ]
+            .map(
+              ([val, label]) =>
+                `<button type="button" class="seg-btn ${ex.filter === val ? 'active' : ''}" data-pal-filter="${val}">${label}</button>`,
+            )
+            .join('')}
+        </div>
+        <div class="palette-grid">
+          ${
+            filtered.length === 0
+              ? `<div style="grid-column:1/-1;padding:18px 0;" class="text-center text-xs text-muted">No questions match this filter.</div>`
+              : filtered
+                  .map(({ q, idx }) => {
+                    const isAns = Boolean((ex.answers[q.number] || '').trim());
+                    const isMark = ex.marked.has(q.number);
+                    const cls =
+                      idx === ex.idx ? 'current' : isMark ? 'marked' : isAns ? 'answered' : '';
+                    return `<button type="button" class="pal-btn ${cls}" data-jump="${idx}">${q.number}</button>`;
+                  })
+                  .join('')
+          }
+        </div>
+        <div class="palette-legend">
+          <span><i class="legend-dot current"></i>Current</span>
+          <span><i class="legend-dot answered"></i>Answered</span>
+          <span><i class="legend-dot marked"></i>Marked</span>
+          <span><i class="legend-dot"></i>Unanswered</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function openConfirmSubmit() {
+    const ex = state.active;
+    if (!ex) return;
+    const total = ex.bundle.questions.length;
+    const answered = ex.bundle.questions.filter((q) => (ex.answers[q.number] || '').trim()).length;
+    const blank = total - answered;
+    const marked = ex.marked.size;
+
+    openModal({
+      title: 'Confirm examination submission',
+      description: 'Once submitted, your answers cannot be changed.',
+      bodyHtml: `
+        <div class="summary-box grid-3 text-center">
+          <div><div class="text-xs text-muted">Answered</div><div class="mono fw-700 st-ok mt-1" style="font-size:20px;">${answered}</div></div>
+          <div><div class="text-xs text-muted">Unanswered</div><div class="mono fw-700 mt-1" style="font-size:20px;">${blank}</div></div>
+          <div><div class="text-xs text-muted">Marked</div><div class="mono fw-700 st-warn mt-1" style="font-size:20px;">${marked}</div></div>
+        </div>
+        ${blank > 0 ? `<p class="flex items-start gap-2 text-sm st-warn mt-4">${ICONS.alertTriangle()} You still have ${blank} unanswered ${blank === 1 ? 'question' : 'questions'}.</p>` : ''}
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" data-close-confirm>Continue Exam</button>
+          <button type="button" class="btn btn-danger" id="btn-final-submit">Submit Final Answers</button>
+        </div>
+      `,
+      onMount(mRoot, close) {
+        mRoot.querySelector('[data-close-confirm]')?.addEventListener('click', close);
+        mRoot.querySelector('#btn-final-submit')?.addEventListener('click', () => {
+          close();
+          void performSubmit();
+        });
+      },
+    });
+  }
+
+  async function performSubmit() {
+    const ex = state.active;
+    if (!ex || submitLocked) return;
+    submitLocked = true;
+    ex.submitting = true;
+    ex.submitError = null;
+    paint();
+
+    try {
+      const graded = gradeExamInMemory(ex.bundle.questions, ex.bundle.answerKey, ex.answers);
+      const res = await gasCall(
+        'student/examinations/submit',
+        {
+          attemptId: ex.attempt.attemptId,
+          publicationId: ex.attempt.publication.publicationId,
+          score: graded.score,
+          total: graded.total,
+          correctCount: graded.correctCount,
+          incorrectCount: graded.incorrectCount,
+          unansweredCount: graded.unansweredCount,
+          categoryBreakdown: graded.categoryBreakdown,
+        },
+        { token },
+      );
+      clearAttemptDraft(ex.attempt.attemptId);
+      clearExamListeners();
+      const title = ex.title;
+      state.active = null;
+      if (res.data.receipt) {
+        state.receipt = { data: { ...res.data.receipt, testTitle: title }, duplicate: res.data.duplicate };
+      }
+      paint();
+      void loadExams();
+      void loadResults();
+    } catch (err) {
+      submitLocked = false;
+      ex.submitting = false;
+      ex.submitError =
+        err instanceof Error
+          ? err.message
+          : 'Failed to submit examination. Your answers are preserved — please retry.';
+      paint();
+    }
+  }
+
+  function startExamListeners() {
+    clearExamListeners();
+    autoSubmitted = false;
+    submitLocked = false;
+
+    const updateTimer = () => {
+      const ex = state.active;
+      if (!ex) return;
+      const left = Math.max(0, Math.floor((Date.parse(ex.attempt.deadlineAt) - getServerNowMs()) / 1000));
+      const box = root.querySelector('#exam-timer-box');
+      if (box) {
+        box.textContent = formatDurationSeconds(left);
+        box.classList.toggle('crit', left <= 300);
+        box.classList.toggle('warn', left > 300 && left <= 900);
+      }
+      if (left <= 0 && !autoSubmitted) {
+        autoSubmitted = true;
+        void performSubmit();
+      }
+    };
+    timerId = window.setInterval(updateTimer, 1000);
+
+    visHandler = () => {
+      if (document.hidden && state.active) {
+        state.active.tabSwitches += 1;
+        paint();
+      }
+    };
+    document.addEventListener('visibilitychange', visHandler);
+
+    unloadHandler = (e) => {
+      if (!submitLocked && state.active) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', unloadHandler);
+
+    keyHandler = (e) => {
+      const ex = state.active;
+      if (!ex) return;
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (document.querySelector('#modal-root .modal-backdrop')) return;
+      if (e.key === 'ArrowRight' && ex.idx < ex.bundle.questions.length - 1) {
+        ex.idx += 1;
+        paint();
+      } else if (e.key === 'ArrowLeft' && ex.idx > 0) {
+        ex.idx -= 1;
+        paint();
+      } else {
+        const q = ex.bundle.questions[ex.idx];
+        const l = e.key.toLowerCase();
+        if (q.type === 'mcq' && ['a', 'b', 'c', 'd'].includes(l) && q.options[l]) {
+          ex.answers[q.number] = l;
+          saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+          paint();
+        }
+      }
+    };
+    window.addEventListener('keydown', keyHandler);
+  }
+
+  function paintExamWorkspace() {
+    const ex = state.active;
+    const questions = ex.bundle.questions;
+    const q = questions[ex.idx];
+    const answered = questions.filter((item) => (ex.answers[item.number] || '').trim()).length;
+    const pct = questions.length ? Math.round((answered / questions.length) * 100) : 0;
+    const left = Math.max(0, Math.floor((Date.parse(ex.attempt.deadlineAt) - getServerNowMs()) / 1000));
+    const timerCls = left <= 300 ? 'crit' : left <= 900 ? 'warn' : '';
+    const curAns = ex.answers[q.number] || '';
+    const isMarked = ex.marked.has(q.number);
+    const options = Object.entries(q.options || {}).sort(([a], [b]) => a.localeCompare(b));
+
+    root.innerHTML = `
+      <div class="portal-shell">
+        <header class="exam-header">
+          <div class="exam-header-inner">
+            <div class="flex-1">
+              <div class="truncate fw-700" style="font-family:var(--font-display);font-size:15px;">${esc(ex.title)}</div>
+              <div class="text-xs text-muted truncate tabular">Roll ${esc(student.rollNumber)} · ${answered} of ${questions.length} answered</div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <div class="timer-box ${timerCls}" aria-live="polite">
+                ${ICONS.clock('icon-sm')}
+                <span id="exam-timer-box">${formatDurationSeconds(left)}</span>
+              </div>
+              <button type="button" class="btn btn-danger btn-xs btn-submit-header" id="btn-header-submit" ${ex.submitting ? 'disabled' : ''}>
+                ${ICONS.send('icon-sm')} Submit
+              </button>
+            </div>
+          </div>
+          <div class="exam-progress-track"><div class="exam-progress-fill" style="width:${pct}%"></div></div>
+        </header>
+
+        <main class="exam-layout">
+          <section>
+            <div class="stack-sm mb-4">
+              ${ex.submitError ? bannerHtml('error', `${esc(ex.submitError)} <button type="button" class="btn-link err" id="btn-retry-submit">Retry now</button>`, { title: 'Submission failed' }) : ''}
+              ${ex.tabSwitches > 0 ? bannerHtml('warning', `Focus left this examination window ${ex.tabSwitches} ${ex.tabSwitches === 1 ? 'time' : 'times'} during this session. Please remain on this tab until you submit.`) : ''}
+            </div>
+
+            <article class="card card-pad">
+              <div class="question-meta">
+                <p class="text-xs text-muted tabular">
+                  <strong style="color:var(--text)">Question ${ex.idx + 1} of ${questions.length}</strong> · ${esc(q.category)} · ${q.type === 'fillup' ? 'Fill in the blank' : 'Multiple choice'}
+                </p>
+                <div class="flex items-center gap-1">
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-font-dec" aria-label="Decrease text size">A-</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-font-inc" aria-label="Increase text size">A+</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-clear-ans" ${!curAns ? 'disabled' : ''}>Clear</button>
+                </div>
+              </div>
+
+              <div class="question-stem" style="font-size:${ex.fontScale * 17}px;">${esc(q.stem)}</div>
+
+              ${
+                q.type === 'mcq'
+                  ? `<div class="options-list" role="radiogroup" aria-label="Answer options">
+                      ${options
+                        .map(([letter, text]) => {
+                          const sel = curAns === letter;
+                          return `<button type="button" role="radio" aria-checked="${sel}" class="option-btn ${sel ? 'selected' : ''}" data-opt="${esc(letter)}">
+                            <span class="option-key">${esc(letter)}</span>
+                            <span style="font-size:${ex.fontScale * 15}px;line-height:1.45;">${esc(text)}</span>
+                          </button>`;
+                        })
+                        .join('')}
+                    </div>`
+                  : `<div class="mt-6">
+                      <label class="field-label" for="fill-input">Type your answer</label>
+                      <input class="input" id="fill-input" type="text" value="${esc(curAns)}" placeholder="Enter your answer here" />
+                    </div>`
+              }
+
+              <details class="scratchpad">
+                <summary>Scratchpad (in-memory only, cleared on submit)</summary>
+                <textarea class="textarea mt-2" rows="3" id="scratchpad-input" placeholder="Rough notes for this question…">${esc(ex.scratchpads[q.number] || '')}</textarea>
+              </details>
+            </article>
+
+            <div class="exam-nav-desktop">
+              <button type="button" class="btn btn-secondary" id="btn-prev" ${ex.idx === 0 ? 'disabled' : ''}>${ICONS.chevronLeft()} Previous</button>
+              <button type="button" class="btn ${isMarked ? '' : 'btn-secondary'}" style="${isMarked ? 'background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn);' : ''}" id="btn-mark">
+                ${ICONS.flag()} ${isMarked ? 'Marked for Review' : 'Mark for Review'}
+              </button>
+              ${
+                ex.idx < questions.length - 1
+                  ? `<button type="button" class="btn btn-primary" id="btn-next">Next ${ICONS.chevronRight()}</button>`
+                  : `<button type="button" class="btn btn-danger" id="btn-finish" ${ex.submitting ? 'disabled' : ''}>${ICONS.send()} Finish &amp; Submit</button>`
+              }
+            </div>
+          </section>
+
+          <aside class="exam-sidebar">
+            <div class="card card-pad-sm exam-sidebar-sticky">
+              ${renderPaletteHtml(ex)}
+              <button type="button" class="btn btn-ghost w-full mt-4" id="btn-exit-lobby">Return to Lobby (timer continues)</button>
+            </div>
+          </aside>
+        </main>
+
+        <nav class="exam-nav-mobile">
+          <button type="button" class="btn btn-secondary btn-xs" id="m-prev" ${ex.idx === 0 ? 'disabled' : ''}>Prev</button>
+          <button type="button" class="btn btn-secondary btn-xs" style="${isMarked ? 'background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn);' : ''}" id="m-mark">${ICONS.flag('icon-sm')} Mark</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="m-grid">${ICONS.grid('icon-sm')} Grid</button>
+          ${
+            ex.idx < questions.length - 1
+              ? `<button type="button" class="btn btn-primary btn-xs" id="m-next">Next</button>`
+              : `<button type="button" class="btn btn-danger btn-xs" id="m-finish">Submit</button>`
+          }
+        </nav>
+
+        <div id="mobile-drawer-host"></div>
+      </div>
+    `;
+
+    root.querySelector('#btn-header-submit')?.addEventListener('click', openConfirmSubmit);
+    root.querySelector('#btn-finish')?.addEventListener('click', openConfirmSubmit);
+    root.querySelector('#m-finish')?.addEventListener('click', openConfirmSubmit);
+    root.querySelector('#btn-retry-submit')?.addEventListener('click', () => void performSubmit());
+
+    root.querySelector('#btn-font-dec')?.addEventListener('click', () => {
+      ex.fontScale = Math.max(0.85, Number((ex.fontScale - 0.1).toFixed(2)));
+      paint();
+    });
+    root.querySelector('#btn-font-inc')?.addEventListener('click', () => {
+      ex.fontScale = Math.min(1.4, Number((ex.fontScale + 0.1).toFixed(2)));
+      paint();
+    });
+    root.querySelector('#btn-clear-ans')?.addEventListener('click', () => {
+      delete ex.answers[q.number];
+      saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+      paint();
+    });
+
+    root.querySelectorAll('[data-opt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ex.answers[q.number] = btn.dataset.opt;
+        saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+        paint();
+      });
+    });
+
+    root.querySelector('#fill-input')?.addEventListener('input', (e) => {
+      const val = e.target.value;
+      if (val) ex.answers[q.number] = val;
+      else delete ex.answers[q.number];
+      saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+    });
+
+    root.querySelector('#scratchpad-input')?.addEventListener('input', (e) => {
+      ex.scratchpads[q.number] = e.target.value;
+    });
+
+    const toggleMark = () => {
+      if (ex.marked.has(q.number)) ex.marked.delete(q.number);
+      else ex.marked.add(q.number);
+      saveAttemptDraft(ex.attempt.attemptId, ex.answers, Array.from(ex.marked));
+      paint();
+    };
+    root.querySelector('#btn-mark')?.addEventListener('click', toggleMark);
+    root.querySelector('#m-mark')?.addEventListener('click', toggleMark);
+
+    const prev = () => { if (ex.idx > 0) { ex.idx -= 1; paint(); } };
+    const next = () => { if (ex.idx < questions.length - 1) { ex.idx += 1; paint(); } };
+    root.querySelector('#btn-prev')?.addEventListener('click', prev);
+    root.querySelector('#m-prev')?.addEventListener('click', prev);
+    root.querySelector('#btn-next')?.addEventListener('click', next);
+    root.querySelector('#m-next')?.addEventListener('click', next);
+
+    root.querySelector('#btn-exit-lobby')?.addEventListener('click', () => {
+      clearExamListeners();
+      state.active = null;
+      paint();
+      void loadExams();
+    });
+
+    const bindPalette = (container) => {
+      container.querySelectorAll('[data-pal-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          ex.filter = btn.dataset.palFilter;
+          paint();
+        });
+      });
+      container.querySelectorAll('[data-jump]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          ex.idx = Number(btn.dataset.jump);
+          paint();
+        });
+      });
+    };
+    bindPalette(root);
+
+    root.querySelector('#m-grid')?.addEventListener('click', () => {
+      const host = root.querySelector('#mobile-drawer-host');
+      if (!host) return;
+      host.innerHTML = `
+        <div class="drawer-bottom" id="m-drawer-bg">
+          <div class="drawer-bottom-panel">
+            <div class="flex justify-end mb-4">
+              <button type="button" class="btn-link muted inline-flex items-center gap-1" id="m-drawer-close">${ICONS.x('icon-sm')} Close</button>
+            </div>
+            ${renderPaletteHtml(ex)}
+            <button type="button" class="btn btn-danger w-full mt-4" id="m-drawer-submit">Submit Examination</button>
+          </div>
+        </div>
+      `;
+      const close = () => { host.innerHTML = ''; };
+      host.querySelector('#m-drawer-bg')?.addEventListener('click', (e) => {
+        if (e.target.id === 'm-drawer-bg') close();
+      });
+      host.querySelector('#m-drawer-close')?.addEventListener('click', close);
+      host.querySelector('#m-drawer-submit')?.addEventListener('click', () => {
+        close();
+        openConfirmSubmit();
+      });
+      host.querySelectorAll('[data-pal-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          ex.filter = btn.dataset.palFilter;
+          close();
+          paint();
+        });
+      });
+      host.querySelectorAll('[data-jump]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          ex.idx = Number(btn.dataset.jump);
+          close();
+          paint();
+        });
+      });
+    });
+  }
+
+  function openInstructions(exam) {
+    let startError = '';
+    let starting = false;
+
+    const renderBody = () => `
+      <div class="summary-box grid-2 text-sm">
+        <div><div class="text-xs text-muted">Duration</div><div class="mono fw-600 tabular mt-1">${exam.durationMin} minutes</div></div>
+        <div><div class="text-xs text-muted">Questions</div><div class="mono fw-600 tabular mt-1">${exam.publication?.questionCount ?? '—'}</div></div>
+        <div style="grid-column:1/-1;"><div class="text-xs text-muted">Window closes (IST)</div><div class="fw-500 tabular mt-1">${esc(formatIstDateTime(exam.closesAt))}</div></div>
+      </div>
+      <div class="mt-4 text-sm" style="line-height:1.6;">
+        <p class="fw-600">Instructions</p>
+        <p class="mt-1" style="color:var(--text-secondary);">${esc(exam.instructions)}</p>
+        <ul class="mt-2 text-muted" style="padding-left:20px;">
+          <li>Your countdown timer is anchored to the server deadline.</li>
+          <li>Published test files are SHA-256 verified before loading.</li>
+          <li>Submit before the timer expires to ensure acceptance.</li>
+        </ul>
+      </div>
+      ${startError ? `<div class="mt-4">${bannerHtml('error', esc(startError))}</div>` : ''}
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" data-close-inst ${starting ? 'disabled' : ''}>Cancel</button>
+        <button type="button" class="btn btn-primary" id="btn-launch-exam" ${starting ? 'disabled' : ''}>
+          ${starting ? 'Verifying & Starting…' : exam.state === 'IN_PROGRESS' ? 'Resume Attempt' : 'Start Examination'}
+        </button>
+      </div>
+    `;
+
+    openModal({
+      title: exam.title,
+      description: 'Read the instructions carefully before starting your server-timed attempt.',
+      bodyHtml: renderBody(),
+      onMount(mRoot, close) {
+        const bind = () => {
+          mRoot.querySelector('[data-close-inst]')?.addEventListener('click', close);
+          mRoot.querySelector('#btn-launch-exam')?.addEventListener('click', async () => {
+            starting = true;
+            startError = '';
+            mRoot.querySelector('.modal-body').innerHTML = renderBody();
+            bind();
+            try {
+              const startRes = await gasCall(
+                'student/examinations/start',
+                { scheduleId: exam.scheduleId },
+                { token },
+              );
+              const bundle = await fetchAndVerifyExamBundle(startRes.data.publication);
+              const draft = loadAttemptDraft(startRes.data.attemptId);
+              close();
+              state.active = {
+                title: exam.title || bundle.title,
+                attempt: startRes.data,
+                bundle,
+                idx: 0,
+                answers: draft.answers,
+                marked: new Set(draft.marked),
+                scratchpads: {},
+                fontScale: 1,
+                filter: 'all',
+                tabSwitches: 0,
+                submitError: null,
+                submitting: false,
+              };
+              startExamListeners();
+              paint();
+            } catch (err) {
+              starting = false;
+              startError = err instanceof Error ? err.message : 'Could not start examination.';
+              mRoot.querySelector('.modal-body').innerHTML = renderBody();
+              bind();
+            }
+          });
+        };
+        bind();
+      },
+    });
+  }
+
+  function paint() {
+    if (disposed) return;
+    if (state.active) {
+      paintExamWorkspace();
+      return;
+    }
+
+    const isExams = state.tab === 'exams';
+
+    let bodyContent = '';
+    if (state.receipt) {
+      bodyContent = renderReceipt();
+    } else {
+      const header = pageHeaderHtml({
+        kicker: `${student.name} · Roll ${student.rollNumber}`,
+        title: isExams ? 'Examinations' : 'My Results',
+        description: isExams
+          ? 'Available, in-progress, and upcoming examinations scheduled by your teachers.'
+          : 'Your recorded examination submissions and score receipts.',
+        actionsHtml: `<button type="button" class="btn btn-secondary btn-xs" id="btn-stu-refresh">${ICONS.refresh((isExams ? state.loadingExams : state.loadingResults) ? 'icon-sm spin' : 'icon-sm')} Refresh</button>`,
+      });
+
+      let mainArea = '';
+      if (isExams) {
+        if (state.loadingExams) mainArea = loadingRowsHtml(4);
+        else if (state.exams.length === 0) {
+          mainArea = emptyStateHtml(
+            'No examinations scheduled',
+            'When your teacher schedules an examination window, it will appear here automatically.',
+            `<button type="button" class="btn btn-secondary" id="btn-empty-check">Check again</button>`,
+          );
+        } else {
+          mainArea = `<div class="exam-list">
+            ${state.exams
+              .map(
+                (exam) => `
+              <div class="exam-row">
+                <div class="flex-1">
+                  <p class="text-xs fw-500 text-muted">
+                    <span class="${statusClass(exam.state)} fw-600">${esc(exam.state)}</span> · <span class="tabular">${exam.durationMin} min</span>${exam.publication?.questionCount ? ` · ${exam.publication.questionCount} questions` : ''}
+                  </p>
+                  <h2 style="font-size:17px;margin-top:4px;">${esc(exam.title)}</h2>
+                  <p class="text-xs text-muted tabular mt-1">Window: ${esc(formatIstDateTime(exam.opensAt))} to ${esc(formatIstDateTime(exam.closesAt))}</p>
+                  ${exam.reason && !exam.eligible ? `<p class="text-xs mt-1" style="color:var(--text-secondary);">${esc(exam.reason)}</p>` : ''}
+                </div>
+                <div class="shrink-0">
+                  ${
+                    exam.eligible
+                      ? `<button type="button" class="btn btn-primary" data-open-exam="${esc(exam.scheduleId)}">${ICONS.play('icon-sm')} ${exam.state === 'IN_PROGRESS' ? 'Resume Exam' : 'Review & Start'}</button>`
+                      : exam.state === 'SUBMITTED'
+                        ? `<button type="button" class="btn btn-secondary btn-xs" data-goto-results>View Results</button>`
+                        : `<span class="text-xs text-muted">Not open</span>`
+                  }
+                </div>
+              </div>`,
+              )
+              .join('')}
+          </div>`;
+        }
+      } else {
+        if (state.loadingResults) mainArea = loadingRowsHtml(4);
+        else if (state.results.length === 0) {
+          mainArea = emptyStateHtml(
+            'No results recorded yet',
+            'Completed examination score receipts will appear here after submission.',
+          );
+        } else {
+          mainArea = `<div class="table-wrap"><div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Examination</th>
+                  <th>Submitted (IST)</th>
+                  <th class="text-right">Score</th>
+                  <th class="text-right">Percentage</th>
+                  <th>Status</th>
+                  <th class="text-right">Receipt</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${state.results
+                  .map(
+                    (r) => `<tr>
+                      <td class="fw-500">${esc(r.testTitle || r.testId)}</td>
+                      <td class="text-xs text-muted tabular">${esc(formatIstDateTime(r.submittedAt))}</td>
+                      <td class="text-right mono tabular">${r.score}/${r.totalMarks}</td>
+                      <td class="text-right mono fw-600 tabular">${Number(r.percentage).toFixed(1)}%</td>
+                      <td class="text-xs"><span class="${statusClass(r.submissionStatus)} fw-600">${esc(r.submissionStatus)}</span> · <span class="text-muted">${esc(r.verificationStatus)}</span></td>
+                      <td class="text-right"><button type="button" class="btn-link" data-open-receipt="${esc(r.submissionId)}">Open</button></td>
+                    </tr>`,
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div></div>`;
+        }
+      }
+
+      bodyContent = `<div class="stack">${header}${state.error ? bannerHtml('error', esc(state.error)) : ''}${mainArea}</div>`;
+    }
+
+    root.innerHTML = `
+      <div class="portal-shell">
+        <header class="topbar">
+          <div class="topbar-inner">
+            <span class="brand">${esc(CONFIG.APP_NAME)}</span>
+            <nav class="topnav">
+              <button type="button" class="topnav-link ${isExams && !state.receipt ? 'active' : ''}" data-tab="exams">Examinations</button>
+              <button type="button" class="topnav-link ${!isExams && !state.receipt ? 'active' : ''}" data-tab="results">My Results</button>
+            </nav>
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-logout">${ICONS.logout('icon-sm')} Sign Out</button>
+          </div>
+        </header>
+        <main class="portal-main">${bodyContent}</main>
+      </div>
+    `;
+
+    root.querySelector('#btn-logout')?.addEventListener('click', () => void ctx.logout());
+    root.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.receipt = null;
+        state.tab = btn.dataset.tab;
+        if (state.tab === 'results') void loadResults();
+        else paint();
+      });
+    });
+    root.querySelector('#btn-stu-refresh')?.addEventListener('click', () => {
+      if (state.tab === 'exams') void loadExams();
+      else void loadResults();
+    });
+    root.querySelector('#btn-empty-check')?.addEventListener('click', () => void loadExams());
+    root.querySelector('#btn-receipt-back')?.addEventListener('click', () => {
+      state.receipt = null;
+      state.tab = 'exams';
+      paint();
+    });
+    root.querySelectorAll('[data-goto-results]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.tab = 'results';
+        void loadResults();
+      });
+    });
+    root.querySelectorAll('[data-open-exam]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const exam = state.exams.find((e) => e.scheduleId === btn.dataset.openExam);
+        if (exam) openInstructions(exam);
+      });
+    });
+    root.querySelectorAll('[data-open-receipt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const found = state.results.find((r) => r.submissionId === btn.dataset.openReceipt);
+        if (found) {
+          state.receipt = { data: found, duplicate: false };
+          paint();
+        }
+      });
+    });
+  }
+
+  paint();
+  void loadExams();
+  void loadResults();
+
+  return () => {
+    disposed = true;
+    clearExamListeners();
+  };
+}

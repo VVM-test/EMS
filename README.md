@@ -1,35 +1,40 @@
 # VVM Enterprise LMS
 
-Production Student and Administrator frontend for **Velammal Vidyalaya Mangadu (VVMG)**, connected to the deployed single-file Google Apps Script backend (`Code.gs`).
+Pure static Student and Administrator frontend for **Velammal Vidyalaya Mangadu (VVMG)**, connected directly to the deployed single-file Google Apps Script backend (`Code.gs`).
+
+No TypeScript, bundler, build step, or `npm install` is required.
 
 ## Architecture
 
-- **Frontend**: React 19, TypeScript, Vite (`base: './'`), Tailwind CSS v4, Recharts. Builds a static `dist/` bundle compatible with GitHub Pages.
+- **Frontend**: Native HTML5, CSS3 (`styles.css`), and browser ES Modules (`js/`). Designed to deploy straight from a GitHub branch via GitHub Pages.
 - **Backend**: Deployed Google Apps Script Web App (`POST` with `Content-Type: text/plain;charset=utf-8` to avoid CORS preflight, `GET ?action=ping` for connectivity checks).
 - **Test Repository (`VVM-test/DB-en`)**: Holds strictly `questions.txt` and `answers.txt` published atomically by the backend.
 - **Security**: Zero GitHub PATs, Discord webhooks, admin passwords, or student credential CSVs exist in this frontend repository.
 
 ## Configuration
 
-Public non-secret environment variables are listed in `.env.example`:
+Public non-secret settings live in `js/config.js`:
 
-- `VITE_GAS_API_URL` — Deployed Google Apps Script Web App `/exec` URL.
-- `VITE_PAGES_BASE_URL` — Public read-only fallback base URL for `DB-en`.
+- `GAS_API_URL` — Deployed Google Apps Script Web App `/exec` URL.
+- `DEFAULT_PAGES_BASE_URL` — Public read-only fallback base URL for `DB-en`.
 
-## Local Development
+## Local Preview
 
-```bash
-npm install
-npm run dev
-```
-
-## Production Build (GitHub Pages)
+Because the site uses native ES modules (`<script type="module">`), serve the repository root over HTTP:
 
 ```bash
-npm run build
+python3 -m http.server 8000
 ```
 
-Push to `main` to deploy via `.github/workflows/deploy.yml`.
+Then open `http://localhost:8000`.
+
+## GitHub Pages Deployment (From Branch)
+
+1. Push this repository to GitHub (e.g., branch `main`).
+2. In GitHub: **Settings → Pages → Build and deployment → Source: Deploy from a branch**.
+3. Select branch `main` and folder `/ (root)`, then click **Save**.
+
+The `.nojekyll` file at the repository root ensures all static assets serve cleanly without Jekyll processing.
 
 ## One-Time Backend Initialization Checklist
 
