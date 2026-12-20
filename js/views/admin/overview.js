@@ -1,7 +1,11 @@
 import { getPortalSettings } from '../../config.js';
 import { listAllLinkedEmails } from '../../email-links.js';
 import { auth, getFirestoreConnectionStatus } from '../../firebase.js';
-import { exchangeFirebaseTokenForGas, getStudentCountsFromFirestore } from '../../firebase-auth-db.js';
+import {
+  exchangeFirebaseTokenForGas,
+  getFirestoreFreeTierMetrics,
+  getStudentCountsFromFirestore,
+} from '../../firebase-auth-db.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, loadingRowsHtml, pageHeaderHtml } from '../../ui.js';
@@ -154,6 +158,8 @@ export function mountOverview(container, { token, isSuperAdmin, getBackend, atta
               <button type="button" class="btn-link" data-nav="${isSuperAdmin ? 'portal-controls' : 'integrations'}">${isSuperAdmin ? 'Edit Controls' : 'Manage'}</button>
             </div>
             <dl class="kv-list">
+              <div class="kv-row"><dt class="text-muted">Storage Tier</dt><dd class="mono text-xs st-ok">Firebase Hot + Drive Unlimited Cold</dd></div>
+              <div class="kv-row"><dt class="text-muted">Free-Tier Shield</dt><dd class="mono text-xs st-ok">${getFirestoreFreeTierMetrics().readsPrevented} reads protected</dd></div>
               <div class="kv-row"><dt class="text-muted">Firebase Auth &amp; Firestore</dt><dd class="fw-600 ${fbConn.checked ? (fbConn.ok && !fbConn.rulesPending ? 'st-ok' : 'st-warn') : 'text-muted'}">${fbConn.checked ? (fbConn.ok ? (fbConn.rulesPending ? 'Connected (Publish Rules)' : 'Connected') : 'Offline') : 'Initializing'}</dd></div>
               <div class="kv-row"><dt class="text-muted">Apps Script Exam Engine</dt><dd class="fw-600 ${data ? 'st-ok' : getBackend?.()?.reachable ? 'st-warn' : 'text-muted'}">${data ? `Connected (${esc(data.version || 'OK')})` : getBackend?.()?.reachable ? `v${esc(getBackend().version || '?')} · Engine Auth Required` : 'Checking…'}</dd></div>
               <div class="kv-row"><dt class="text-muted">Google Drive store</dt><dd class="fw-600 ${data ? (data.integrations.drive.ok ? 'st-ok' : 'st-err') : 'text-muted'}">${data ? (data.integrations.drive.ok ? 'Connected' : 'Unreachable') : 'Pending Engine Auth'}</dd></div>

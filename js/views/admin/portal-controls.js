@@ -219,6 +219,14 @@ export function mountPortalControls(container, { token, isSuperAdmin, currentAdm
                 <input type="checkbox" name="strictNoAnswers" ${s.settings.strictNoAnswers ? 'checked' : ''} ${dis} />
                 <span>Strict No-Answers Policy (withhold answer keys on student score receipts)</span>
               </label>
+              <label class="remember-cookie-row">
+                <input type="checkbox" name="enableDriveOffload" ${s.settings.enableDriveOffload ? 'checked' : ''} ${dis} />
+                <span>Enable Google Drive Storage Offloader (preserve Firebase Free-Tier Spark Plan limits)</span>
+              </label>
+              <label class="remember-cookie-row">
+                <input type="checkbox" name="autoSyncDriveArchive" ${s.settings.autoSyncDriveArchive ? 'checked' : ''} ${dis} />
+                <span>Auto-sync roster and policy snapshots to Google Drive extensions store</span>
+              </label>
             </div>
           </section>
         </div>
@@ -341,6 +349,8 @@ export function mountPortalControls(container, { token, isSuperAdmin, currentAdm
         shortcutBlocker: fd.get('shortcutBlocker') === 'on',
         devtoolsHeuristic: fd.get('devtoolsHeuristic') === 'on',
         strictNoAnswers: fd.get('strictNoAnswers') === 'on',
+        enableDriveOffload: fd.get('enableDriveOffload') === 'on',
+        autoSyncDriveArchive: fd.get('autoSyncDriveArchive') === 'on',
         defaultStrategyNote: String(fd.get('defaultStrategyNote') || ''),
       });
       s.settings = next;

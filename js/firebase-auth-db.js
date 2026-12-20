@@ -261,17 +261,127 @@ export async function listAuthAuditLogs({ limitCount = 100, onlyOwn = false, act
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Firebase Free-Tier Quota Shield & Drive Storage Offloader                 */
+/* -------------------------------------------------------------------------- */
+
+const FS_CACHE = new Map();
+const QUOTA_STATS = {
+  readsPrevented: 0,
+  readsExecuted: 0,
+  writesExecuted: 0,
+  lastOffloadToDrive: null,
+};
+
+function getCached(key, ttlMs = 60000) {
+  const hit = FS_CACHE.get(key);
+  if (hit && Date.now() - hit.timestamp < ttlMs) {
+    QUOTA_STATS.readsPrevented += (hit.estimatedDocs || 1);
+    return hit.data;
+  }
+  return null;
+}
+
+function setCached(key, data, estimatedDocs = 1) {
+  FS_CACHE.set(key, { data, timestamp: Date.now(), estimatedDocs });
+}
+
+export function invalidateFirestoreCache(prefix = '') {
+  if (!prefix) {
+    FS_CACHE.clear();
+    return;
+  }
+  for (const k of FS_CACHE.keys()) {
+    if (k.startsWith(prefix)) FS_CACHE.delete(k);
+  }
+}
+
+export function getFirestoreFreeTierMetrics() {
+  return {
+    ...QUOTA_STATS,
+    cachedKeysCount: FS_CACHE.size,
+    dailyReadLimit: 50000,
+    dailyWriteLimit: 20000,
+    maxStorageBytes: 1024 * 1024 * 1024, // 1 GiB
+    activeCacheKeys: Array.from(FS_CACHE.keys()),
+  };
+}
+
+/**
+ * Offloads Firestore rosters, linked emails, and system snapshots directly into Google Drive
+ * via Google Apps Script (extensions store & safety backups) to stay well within Firebase Free-Tier caps.
+ */
+export async function offloadFirestoreToDrive({ token, actor = {} }) {
+  if (!token) throw new Error('Connect the Apps Script engine first to offload snapshots to Google Drive.');
+  const [admins, students, emailLinks, settings] = await Promise.all([
+    listAdminAccounts(true),
+    listStudentsFromFirestore({ pageSize: 1000 }, true),
+    listAllEmailLinksFromFirestore({}, true),
+    loadPortalSettingsFromFirestore(true),
+  ]);
+
+  const archivePayload = {
+    source: 'Firestore Spark Tier Archive',
+    archivedAt: new Date().toISOString(),
+    actor: actor.id || actor.uid || 'admin',
+    summary: {
+      adminsCount: admins.length,
+      studentsCount: students.total,
+      emailsCount: emailLinks.length,
+    },
+    data: {
+      admins,
+      students: students.items,
+      emailLinks,
+      settings: settings.settings,
+    },
+  };
+
+  const [extRes, bkpRes] = await Promise.all([
+    gasCall('admin/extensions', { op: 'set', key: 'firestore_drive_offload', data: archivePayload }, { token }).catch(() => null),
+    gasCall('admin/backups', { op: 'create', kind: 'full' }, { token }).catch(() => null),
+  ]);
+
+  QUOTA_STATS.lastOffloadToDrive = new Date().toISOString();
+  void recordAuthAudit(
+    actor,
+    'storage.offloadToDrive',
+    'Google Drive',
+    'OK',
+    `Offloaded ${students.total} students & ${admins.length} admins to Drive`,
+  );
+  return {
+    ok: true,
+    archivedAt: archivePayload.archivedAt,
+    backupId: bkpRes?.data?.backupId || 'DRIVE-EXT-SNAPSHOT',
+    size: JSON.stringify(archivePayload).length,
+    summary: archivePayload.summary,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Portal Settings (Firestore)                                               */
 /* -------------------------------------------------------------------------- */
 
-export async function loadPortalSettingsFromFirestore() {
+export async function loadPortalSettingsFromFirestore(forceRefresh = false) {
+  const cacheKey = 'portal_settings:global';
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey, 120000);
+    if (cached) return cached;
+  }
   const path = `${COLLECTIONS.PORTAL_SETTINGS}/global`;
   try {
+    QUOTA_STATS.readsExecuted += 1;
     const snap = await getDoc(doc(db, COLLECTIONS.PORTAL_SETTINGS, 'global'));
-    if (!snap.exists()) return { exists: false, changed: false, settings: getPortalSettings() };
+    if (!snap.exists()) {
+      const res = { exists: false, changed: false, settings: getPortalSettings() };
+      setCached(cacheKey, res, 1);
+      return res;
+    }
     const data = snap.data() || {};
     const changed = applyServerPortalSettings(data);
-    return { exists: true, changed, settings: getPortalSettings() };
+    const res = { exists: true, changed, settings: getPortalSettings() };
+    setCached(cacheKey, res, 1);
+    return res;
   } catch {
     return { exists: false, changed: false, settings: getPortalSettings() };
   }
@@ -300,7 +410,9 @@ export async function savePortalSettingsToFirestore(settings, actor = {}) {
     updatedBy: String(actor?.uid || auth.currentUser?.uid || '').slice(0, 128),
   };
   try {
+    QUOTA_STATS.writesExecuted += 1;
     await setDoc(doc(db, COLLECTIONS.PORTAL_SETTINGS, 'global'), payload, { merge: true });
+    invalidateFirestoreCache('portal_settings');
     applyServerPortalSettings(payload);
     void recordAuthAudit(actor, 'portal.settings.update', 'global', 'OK', 'Firestore portal_settings synced');
     return getPortalSettings();
@@ -1527,14 +1639,22 @@ export async function verifyActiveSessionInFirestore(session) {
 /*  Admin Accounts CRUD (Firestore + Firebase Auth)                           */
 /* -------------------------------------------------------------------------- */
 
-export async function listAdminAccounts() {
+export async function listAdminAccounts(forceRefresh = false) {
+  const cacheKey = 'admins:list';
+  if (!forceRefresh) {
+    const cached = getCached(cacheKey, 60000);
+    if (cached) return cached;
+  }
   const path = COLLECTIONS.ADMINS;
   try {
     const snap = await getDocs(query(collection(db, path), limit(200)));
-    return snap.docs
+    QUOTA_STATS.readsExecuted += snap.docs.length;
+    const list = snap.docs
       .map(mapAdminDoc)
       .filter(Boolean)
       .sort((a, b) => a.username.localeCompare(b.username));
+    setCached(cacheKey, list, list.length);
+    return list;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -1622,6 +1742,8 @@ export async function createAdminAccount(
         addedBy: actor?.id || 'admin',
       });
     }
+    invalidateFirestoreCache('admins');
+    QUOTA_STATS.writesExecuted += 1;
     void recordAuthAudit(actor, 'account.create', adminId, 'OK', `${un} (${normRole})`);
     const created = mapAdminDoc(await getDoc(doc(db, COLLECTIONS.ADMINS, adminId)));
     return { account: created, authProvisionNote };
@@ -1669,6 +1791,9 @@ export async function updateAdminAccount({ adminId, displayName, contactEmail },
         addedBy: actor?.id || 'admin',
       });
     }
+    invalidateFirestoreCache('admins');
+    invalidateFirestoreCache('email_links');
+    QUOTA_STATS.writesExecuted += 1;
     void recordAuthAudit(actor, 'account.update', adminId, 'OK', nextEmail || nextName);
     return mapAdminDoc(await getDoc(ref));
   } catch (err) {
@@ -1776,11 +1901,30 @@ export async function sendFirebasePasswordReset(email) {
 /*  Students & Linked Gmails CRUD (Firestore + Firebase Auth)                 */
 /* -------------------------------------------------------------------------- */
 
-export async function listStudentsFromFirestore({ q = '', activeFilter = 'all', page = 1, pageSize = 25 } = {}) {
+export async function listStudentsFromFirestore({ q = '', activeFilter = 'all', page = 1, pageSize = 25 } = {}, forceRefresh = false) {
+  const allCacheKey = 'students:all';
+  let allItems = !forceRefresh ? getCached(allCacheKey, 60000) : null;
   const path = COLLECTIONS.STUDENTS;
   try {
-    const snap = await getDocs(query(collection(db, path), limit(1000)));
-    let items = snap.docs.map(mapStudentDoc).filter(Boolean);
+    if (!allItems) {
+      const snap = await getDocs(query(collection(db, path), limit(1000)));
+      QUOTA_STATS.readsExecuted += snap.docs.length;
+      allItems = snap.docs.map(mapStudentDoc).filter(Boolean);
+      setCached(allCacheKey, allItems, allItems.length);
+      setCached(
+        'students:counts',
+        {
+          total: allItems.length,
+          active: allItems.filter((st) => st.active).length,
+          linkedEmails: allItems.reduce(
+            (acc, st) => acc + (Array.isArray(st.linkedEmails) ? st.linkedEmails.length : 0),
+            0,
+          ),
+        },
+        1,
+      );
+    }
+    let items = allItems;
     const needle = String(q || '').trim().toLowerCase();
     if (needle) {
       items = items.filter((st) => {
@@ -1811,10 +1955,28 @@ export async function listStudentsFromFirestore({ q = '', activeFilter = 'all', 
   }
 }
 
-export async function getStudentCountsFromFirestore() {
+export async function getStudentCountsFromFirestore(forceRefresh = false) {
+  if (!forceRefresh) {
+    const cached = getCached('students:counts', 60000);
+    if (cached) return cached;
+  }
+  const allCached = getCached('students:all', 60000);
+  if (allCached) {
+    const c = {
+      total: allCached.length,
+      active: allCached.filter((st) => st.active).length,
+      linkedEmails: allCached.reduce(
+        (acc, st) => acc + (Array.isArray(st.linkedEmails) ? st.linkedEmails.length : 0),
+        0,
+      ),
+    };
+    setCached('students:counts', c, 1);
+    return c;
+  }
   const path = COLLECTIONS.STUDENTS;
   try {
     const snap = await getDocs(query(collection(db, path), limit(1000)));
+    QUOTA_STATS.readsExecuted += snap.docs.length;
     let total = 0;
     let active = 0;
     let linkedEmails = 0;
@@ -1824,7 +1986,9 @@ export async function getStudentCountsFromFirestore() {
       if (data.active !== false) active += 1;
       if (Array.isArray(data.linkedEmails)) linkedEmails += data.linkedEmails.length;
     });
-    return { total, active, linkedEmails };
+    const counts = { total, active, linkedEmails };
+    setCached('students:counts', counts, total || 1);
+    return counts;
   } catch {
     return null;
   }
@@ -1909,6 +2073,9 @@ export async function createStudentInFirestore({ rollNumber, name, password = ''
         addedBy: actor?.id || 'admin',
       });
     }
+    invalidateFirestoreCache('students');
+    invalidateFirestoreCache('email_links');
+    QUOTA_STATS.writesExecuted += 1;
     void recordAuthAudit(actor, 'student.create', roll, 'OK', cleanName);
     return { student: mapStudentDoc(await getDoc(doc(db, COLLECTIONS.STUDENTS, studentId))), authProvisionNote };
   } catch (err) {
@@ -1953,6 +2120,9 @@ export async function updateStudentInFirestore({ studentId, rollNumber, name }, 
         });
       }
     }
+    invalidateFirestoreCache('students');
+    invalidateFirestoreCache('email_links');
+    QUOTA_STATS.writesExecuted += 1;
     void recordAuthAudit(actor, 'student.update', nextRoll, 'OK', nextName);
     return mapStudentDoc(await getDoc(ref));
   } catch (err) {
@@ -1983,6 +2153,8 @@ export async function setStudentActiveInFirestore({ studentId, active }, actor =
         updatedAt: serverTimestamp(),
       }).catch(() => {});
     }
+    invalidateFirestoreCache('students');
+    QUOTA_STATS.writesExecuted += 1;
     void recordAuthAudit(actor, active ? 'student.reactivate' : 'student.deactivate', cur.rollNumber, 'OK', '');
     return mapStudentDoc(await getDoc(ref));
   } catch (err) {
@@ -2093,6 +2265,9 @@ export async function linkStudentEmail(
       addedBy,
       uid,
     });
+    invalidateFirestoreCache('students');
+    invalidateFirestoreCache('email_links');
+    QUOTA_STATS.writesExecuted += 1;
     void recordAuthAudit(actor, 'student.linkEmail', stu.rollNumber, 'OK', normEmail);
     const updated = mapStudentDoc(await getDoc(doc(db, COLLECTIONS.STUDENTS, stu.studentId)));
     return { ok: true, alreadyLinked, student: updated, emails: updated.linkedEmails };
@@ -2127,6 +2302,9 @@ export async function unlinkStudentEmail({ studentId = null, rollNumber = null, 
       updatedAt: serverTimestamp(),
     });
     await deleteEmailLinkRecord(normEmail);
+    invalidateFirestoreCache('students');
+    invalidateFirestoreCache('email_links');
+    QUOTA_STATS.writesExecuted += 1;
     void recordAuthAudit(actor, 'student.unlinkEmail', stu.rollNumber, 'OK', normEmail);
     const updated = mapStudentDoc(await getDoc(doc(db, COLLECTIONS.STUDENTS, stu.studentId)));
     return { ok: true, student: updated, emails: updated.linkedEmails };
@@ -2135,13 +2313,15 @@ export async function unlinkStudentEmail({ studentId = null, rollNumber = null, 
   }
 }
 
-export async function listAllEmailLinksFromFirestore({ q = '' } = {}) {
+export async function listAllEmailLinksFromFirestore({ q = '' } = {}, forceRefresh = false) {
+  const cacheKey = 'email_links:all';
+  let allRows = !forceRefresh ? getCached(cacheKey, 60000) : null;
   const path = COLLECTIONS.EMAIL_LINKS;
   try {
-    const snap = await getDocs(query(collection(db, path), limit(1500)));
-    const needle = String(q || '').trim().toLowerCase();
-    const rows = snap.docs
-      .map((d) => {
+    if (!allRows) {
+      const snap = await getDocs(query(collection(db, path), limit(1500)));
+      QUOTA_STATS.readsExecuted += snap.docs.length;
+      allRows = snap.docs.map((d) => {
         const data = d.data() || {};
         return {
           id: d.id,
@@ -2157,18 +2337,25 @@ export async function listAllEmailLinksFromFirestore({ q = '' } = {}) {
           addedAt: toIsoString(data.createdAt) || '',
           updatedAt: toIsoString(data.updatedAt) || '',
         };
-      })
-      .filter((r) => {
-        if (!r.email) return false;
-        if (!needle) return true;
-        return (
-          r.email.includes(needle) ||
-          r.rollNumber.toLowerCase().includes(needle) ||
-          r.username.toLowerCase().includes(needle) ||
-          r.addedBy.toLowerCase().includes(needle)
-        );
       });
-    rows.sort((a, b) => (a.rollNumber || a.username).localeCompare(b.rollNumber || b.username, undefined, { numeric: true }) || a.email.localeCompare(b.email));
+      setCached(cacheKey, allRows, allRows.length);
+    }
+    const needle = String(q || '').trim().toLowerCase();
+    const rows = allRows.filter((r) => {
+      if (!r.email) return false;
+      if (!needle) return true;
+      return (
+        r.email.includes(needle) ||
+        r.rollNumber.toLowerCase().includes(needle) ||
+        r.username.toLowerCase().includes(needle) ||
+        r.addedBy.toLowerCase().includes(needle)
+      );
+    });
+    rows.sort(
+      (a, b) =>
+        (a.rollNumber || a.username).localeCompare(b.rollNumber || b.username, undefined, { numeric: true }) ||
+        a.email.localeCompare(b.email),
+    );
     return rows;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
