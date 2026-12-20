@@ -7,6 +7,7 @@ import {
   testConnection,
 } from './firebase.js';
 import {
+  exchangeFirebaseTokenForGas,
   loadPortalSettingsFromFirestore,
   resolveFirebaseUserSession,
   verifyActiveSessionInFirestore,
@@ -213,6 +214,12 @@ firebaseAuthApi.onAuthStateChanged(auth, async (fbUser) => {
         if (check.user) {
           session = { ...session, role: check.role || session.role, user: check.user };
           saveSession(session);
+        }
+        if (session && !session.token) {
+          const ex = await exchangeFirebaseTokenForGas(fbUser, session.type);
+          if (ex?.token) {
+            attachGasToken(ex.token, ex.expiresAt);
+          }
         }
       } else {
         try {

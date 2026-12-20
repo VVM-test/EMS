@@ -1,5 +1,5 @@
 /* VVM Enterprise LMS — Offline-Resilient Service Worker (PWA) */
-const CACHE_NAME = 'vvm-lms-shell-v7';
+const CACHE_NAME = 'vvm-lms-shell-v8';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -25,6 +25,7 @@ const SHELL_ASSETS = [
   './js/views/admin/schedules.js',
   './js/views/admin/tests.js',
   './js/views/admin/accounts.js',
+  './js/views/admin/integrations.js',
   './assets/svg/icon-192.svg',
   './assets/svg/icon-512.svg',
 ];

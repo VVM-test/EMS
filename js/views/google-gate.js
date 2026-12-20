@@ -7,6 +7,7 @@ import { getPortalSettings } from '../config.js';
 import { linkEmailToStudent, savePasswordCookieForEmail } from '../email-links.js';
 import { getTheme, saveUserContactEmail, toggleTheme } from '../extras.js';
 import {
+  exchangeFirebaseTokenForGas,
   linkStudentEmail,
   recordAuthAudit,
   updateAdminAccount,
@@ -122,7 +123,7 @@ export function renderGoogleGateView(root, ctx) {
       state.error = null;
       paint();
       try {
-        const { email, displayName: gName, uid } = await signInWithGoogleEmail();
+        const { email, displayName: gName, uid, idToken } = await signInWithGoogleEmail();
         let nextUser = user;
         let gasUser = null;
 
@@ -130,7 +131,7 @@ export function renderGoogleGateView(root, ctx) {
         if (session.token) {
           const gasRes = await gasCall(
             'auth/google/verify',
-            { email, displayName: gName || '' },
+            { email, displayName: gName || '', ...(idToken ? { idToken } : {}) },
             { token: session.token, skipAuthHandler: true },
           );
           gasUser = gasRes?.data?.user || null;
@@ -219,8 +220,20 @@ export function renderGoogleGateView(root, ctx) {
           email,
         );
 
+        let nextToken = session.token || null;
+        let nextExpiresAt = session.expiresAt || null;
+        if (!nextToken && idToken) {
+          const ex = await exchangeFirebaseTokenForGas(null, session.type, idToken);
+          if (ex?.token) {
+            nextToken = ex.token;
+            nextExpiresAt = ex.expiresAt || nextExpiresAt;
+          }
+        }
+
         ctx.setSession({
           ...session,
+          token: nextToken,
+          expiresAt: nextExpiresAt,
           user: nextUser,
           googleEmail: email,
           googleDisplayName: gName,

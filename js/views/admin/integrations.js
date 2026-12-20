@@ -65,11 +65,18 @@ export function mountIntegrations(container, { token, isSuperAdmin, navigate }) 
           </section>
         </div>
 
-        <section class="card card-pad">
-          <h2 style="font-size:16px;">Storage health</h2>
-          <div class="grid-2 mt-4 text-sm">
+        <section class="card card-pad stack-sm">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 style="font-size:16px;">Storage &amp; Firebase health</h2>
+              ${s.status.firebase ? `<p class="mono text-xs text-muted mt-1">Firebase project: ${esc(s.status.firebase.projectId || '—')}</p>` : ''}
+            </div>
+            ${s.status.firebase ? `<button type="button" class="btn btn-secondary btn-xs" id="btn-test-fb" ${s.busy ? 'disabled' : ''}>${s.busy === 'fb' ? 'Testing…' : 'Test Firebase'}</button>` : ''}
+          </div>
+          <div class="grid-2 mt-2 text-sm">
             <div class="flex justify-between"><span class="text-muted">Google Drive JSON store</span><span class="fw-600 ${s.status.drive.ok ? 'st-ok' : 'st-err'}">${s.status.drive.ok ? 'Reachable' : 'Unreachable'}</span></div>
             <div class="flex justify-between"><span class="text-muted">Google Sheets ledger</span><span class="fw-600 ${s.status.sheets.ok ? 'st-ok' : 'st-err'}">${s.status.sheets.ok ? 'Reachable' : 'Unreachable'}</span></div>
+            ${s.status.firebase ? `<div class="flex justify-between"><span class="text-muted">Firebase Auth &amp; Firestore</span><span class="fw-600 ${s.status.firebase.ok ? 'st-ok' : 'st-warn'}">${s.status.firebase.check ? (s.status.firebase.check.firestoreRulesPending ? 'Reachable (Publish Rules)' : s.status.firebase.ok ? 'Connected' : 'Issue detected') : s.status.firebase.apiKeyConfigured ? 'Configured' : 'Not configured'}</span></div>` : ''}
           </div>
         </section>
 
@@ -103,6 +110,20 @@ export function mountIntegrations(container, { token, isSuperAdmin, navigate }) 
     container.innerHTML = `<div class="stack">${header}${s.error ? bannerHtml('error', esc(s.error)) : ''}${s.notice ? bannerHtml('success', esc(s.notice)) : ''}${body}</div>`;
     container.querySelector('#int-portal-controls')?.addEventListener('click', () => navigate?.('portal-controls'));
     container.querySelector('#int-deep')?.addEventListener('click', () => void load(true));
+    container.querySelector('#btn-test-fb')?.addEventListener('click', async () => {
+      s.busy = 'fb'; s.error = null; s.notice = null; paint();
+      try {
+        const res = await gasCall('admin/integrations', { op: 'testFirebase' }, { token });
+        if (res.data?.ok) {
+          s.notice = `Firebase project ${res.data.projectId} Auth & Firestore are reachable${res.data.firestoreRulesPending ? ' (publish firestore.rules in Firebase Console)' : ''}.`;
+        } else {
+          s.error = res.data?.authError || res.data?.firestoreError || res.data?.error || 'Firebase connectivity issue detected.';
+        }
+        void load(true);
+      } catch (err) {
+        s.error = err instanceof Error ? err.message : 'Firebase test failed.';
+      } finally { s.busy = null; paint(); }
+    });
     container.querySelector('#btn-test-gh')?.addEventListener('click', async () => {
       s.busy = 'gh'; s.error = null; s.notice = null; paint();
       try {

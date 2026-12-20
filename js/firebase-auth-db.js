@@ -481,6 +481,54 @@ async function ensureBootstrapSuperAdmin(fbUser) {
 }
 
 /**
+ * Exchanges a Firebase ID token for an Apps Script Exam Engine session token (`auth/firebase/exchange`).
+ * Silently returns null if the Apps Script deployment has not been updated to v1.4.0+ or the user isn't linked there yet.
+ */
+export async function exchangeFirebaseTokenForGas(fbUser, preferredMode = '', explicitIdToken = null) {
+  try {
+    const idToken = explicitIdToken || (fbUser && typeof fbUser.getIdToken === 'function' ? await fbUser.getIdToken() : null);
+    if (!idToken) return null;
+    const res = await gasCall(
+      'auth/firebase/exchange',
+      { idToken, ...(preferredMode ? { mode: preferredMode } : {}) },
+      { skipAuthHandler: true },
+    );
+    if (res?.data?.token) {
+      return {
+        token: res.data.token,
+        expiresAt: res.data.expiresAt || null,
+        type: res.data.type || null,
+        role: res.data.role || null,
+        user: res.data.user || null,
+      };
+    }
+  } catch {
+    // Backwards compatible with GAS v1.3.0 or unlinked states
+  }
+  return null;
+}
+
+async function resolveMissingGasToken(fbUser, existingGasToken, existingGasExpiresAt, preferredMode) {
+  if (existingGasToken) {
+    return {
+      token: existingGasToken,
+      expiresAt: existingGasExpiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+    };
+  }
+  const ex = await exchangeFirebaseTokenForGas(fbUser, preferredMode);
+  if (ex?.token) {
+    return {
+      token: ex.token,
+      expiresAt: ex.expiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+    };
+  }
+  return {
+    token: null,
+    expiresAt: existingGasExpiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+  };
+}
+
+/**
  * Given a signed-in Firebase Auth User, resolves their full LMS session object from Firestore.
  */
 export async function resolveFirebaseUserSession(fbUser, { existingGasToken = null, existingGasExpiresAt = null } = {}) {
@@ -526,11 +574,12 @@ export async function resolveFirebaseUserSession(fbUser, { existingGasToken = nu
           sessionEpoch: admin.sessionEpoch,
           lastLoginAt: nowIso,
         });
+        const gasAuth = await resolveMissingGasToken(fbUser, existingGasToken, existingGasExpiresAt, 'admin');
         return {
           authProvider: 'firebase',
           firebaseUid: uid,
-          token: existingGasToken || null,
-          expiresAt: existingGasExpiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+          token: gasAuth.token,
+          expiresAt: gasAuth.expiresAt,
           sessionEpoch: admin.sessionEpoch,
           type: 'admin',
           role: admin.role,
@@ -570,11 +619,12 @@ export async function resolveFirebaseUserSession(fbUser, { existingGasToken = nu
           lastLoginAt: nowIso,
         });
         const realEmail = authEmail && !authEmail.endsWith('.vvm-lms.local') ? authEmail : stu.contactEmail || '';
+        const gasAuth = await resolveMissingGasToken(fbUser, existingGasToken, existingGasExpiresAt, 'student');
         return {
           authProvider: 'firebase',
           firebaseUid: uid,
-          token: existingGasToken || null,
-          expiresAt: existingGasExpiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+          token: gasAuth.token,
+          expiresAt: gasAuth.expiresAt,
           sessionEpoch: stu.sessionEpoch,
           type: 'student',
           role: 'STUDENT',
@@ -616,11 +666,12 @@ export async function resolveFirebaseUserSession(fbUser, { existingGasToken = nu
           authProvider: 'google',
           lastLoginAt: nowIso,
         });
+        const gasAuth = await resolveMissingGasToken(fbUser, existingGasToken, existingGasExpiresAt, 'admin');
         return {
           authProvider: 'firebase',
           firebaseUid: uid,
-          token: existingGasToken || null,
-          expiresAt: existingGasExpiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+          token: gasAuth.token,
+          expiresAt: gasAuth.expiresAt,
           sessionEpoch: admin.sessionEpoch,
           type: 'admin',
           role: admin.role,
@@ -668,11 +719,12 @@ export async function resolveFirebaseUserSession(fbUser, { existingGasToken = nu
           authProvider: 'google',
           lastLoginAt: nowIso,
         });
+        const gasAuth = await resolveMissingGasToken(fbUser, existingGasToken, existingGasExpiresAt, 'student');
         return {
           authProvider: 'firebase',
           firebaseUid: uid,
-          token: existingGasToken || null,
-          expiresAt: existingGasExpiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+          token: gasAuth.token,
+          expiresAt: gasAuth.expiresAt,
           sessionEpoch: stu.sessionEpoch,
           type: 'student',
           role: 'STUDENT',
@@ -688,11 +740,12 @@ export async function resolveFirebaseUserSession(fbUser, { existingGasToken = nu
     if (isBootstrapSuperAdminEmail(authEmail) && fbUser.emailVerified) {
       const bootAdmin = await ensureBootstrapSuperAdmin(fbUser);
       if (bootAdmin) {
+        const gasAuth = await resolveMissingGasToken(fbUser, existingGasToken, existingGasExpiresAt, 'admin');
         return {
           authProvider: 'firebase',
           firebaseUid: uid,
-          token: existingGasToken || null,
-          expiresAt: existingGasExpiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+          token: gasAuth.token,
+          expiresAt: gasAuth.expiresAt,
           sessionEpoch: bootAdmin.sessionEpoch,
           type: 'admin',
           role: bootAdmin.role,
@@ -991,9 +1044,10 @@ export async function signInStudentWithPasswordFirebase(identifierInput, passwor
   // Acquire a GAS exam-engine token if not yet fetched
   if (!gasResult && !isEmailInput) {
     try {
+      const idToken = fbUser ? await fbUser.getIdToken().catch(() => null) : null;
       gasResult = await gasCall(
         'auth/student/login',
-        { rollNumber: rollNorm, password },
+        { rollNumber: rollNorm, password, ...(idToken ? { idToken } : {}) },
         { skipAuthHandler: true },
       );
     } catch {
@@ -1183,9 +1237,10 @@ export async function signInAdminWithPasswordFirebase(usernameInput, password) {
 
   if (!gasResult && !isEmailInput) {
     try {
+      const idToken = fbUser ? await fbUser.getIdToken().catch(() => null) : null;
       gasResult = await gasCall(
         'auth/admin/login',
-        { username: unNorm, password },
+        { username: unNorm, password, ...(idToken ? { idToken } : {}) },
         { skipAuthHandler: true },
       );
     } catch {
@@ -1321,7 +1376,11 @@ export async function linkGoogleUserToStudent({ rollNumber, password, googleUser
   if (gasResult?.data?.token) {
     await gasCall(
       'auth/google/verify',
-      { email: googleUser.email, displayName: googleUser.displayName || '' },
+      {
+        email: googleUser.email,
+        displayName: googleUser.displayName || '',
+        ...(googleUser.idToken ? { idToken: googleUser.idToken } : {}),
+      },
       { token: gasResult.data.token, skipAuthHandler: true },
     );
   }

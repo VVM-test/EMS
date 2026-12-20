@@ -20,7 +20,8 @@ export async function signInWithGooglePrimary() {
   if (!email) {
     throw new Error('Google did not return an email address. Please try another account.');
   }
-  return { user, email, displayName, uid, photoURL: user?.photoURL || '' };
+  const idToken = await user.getIdToken().catch(() => null);
+  return { user, email, displayName, uid, idToken, photoURL: user?.photoURL || '' };
 }
 
 /**
@@ -39,7 +40,8 @@ export async function signInWithGoogleEmail() {
     if (!email) {
       throw new Error('Google did not return an email address. Please try another account.');
     }
-    return { email, displayName, uid };
+    const idToken = await result.user.getIdToken().catch(() => null);
+    return { email, displayName, uid, idToken };
   } finally {
     try {
       await firebaseAuthApi.signOut(verifierAuth);
