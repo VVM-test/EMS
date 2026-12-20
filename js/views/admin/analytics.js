@@ -6,32 +6,32 @@ import { esc } from '../../utils.js';
 function renderBarChartSvg(buckets) {
   const maxVal = Math.max(1, ...buckets.map((b) => b.count));
   const w = 520;
-  const h = 210;
-  const padL = 32;
+  const h = 216;
+  const padL = 34;
   const padB = 34;
-  const padT = 14;
+  const padT = 16;
   const plotW = w - padL - 12;
   const plotH = h - padT - padB;
   const step = plotW / buckets.length;
-  const barW = Math.max(14, step * 0.62);
+  const barW = Math.max(16, step * 0.58);
 
   return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Score distribution chart">
     ${[0, 0.5, 1]
       .map((f) => {
         const y = padT + plotH * (1 - f);
-        return `<line x1="${padL}" y1="${y}" x2="${w - 12}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="3 3" />
-          <text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#64748b">${Math.round(maxVal * f)}</text>`;
+        return `<line x1="${padL}" y1="${y}" x2="${w - 12}" y2="${y}" stroke="var(--border)" stroke-dasharray="${f === 0 ? 'none' : '3 3'}" />
+          <text x="${padL - 8}" y="${y + 3.5}" text-anchor="end" font-family="var(--font-mono)" font-size="10" fill="var(--text-muted)">${Math.round(maxVal * f)}</text>`;
       })
       .join('')}
     ${buckets
       .map((b, i) => {
-        const bh = (b.count / maxVal) * plotH;
+        const bh = Math.max(b.count > 0 ? 3 : 0, (b.count / maxVal) * plotH);
         const x = padL + i * step + (step - barW) / 2;
         const y = padT + plotH - bh;
-        return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="3" fill="#1e3a5f">
+        return `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="3" fill="var(--navy)" opacity="0.9">
             <title>${esc(b.label)}: ${b.count}</title>
           </rect>
-          <text x="${x + barW / 2}" y="${h - 14}" text-anchor="middle" font-size="9.5" fill="#64748b">${esc(b.short)}</text>`;
+          <text x="${x + barW / 2}" y="${h - 12}" text-anchor="middle" font-family="var(--font-mono)" font-size="9.5" fill="var(--text-muted)">${esc(b.short)}</text>`;
       })
       .join('')}
   </svg>`;
@@ -41,10 +41,10 @@ function renderTrendLineSvg(trend) {
   if (!trend.length) return '<p class="text-xs text-muted" style="padding:40px 0;">No trend data yet.</p>';
   const maxVal = Math.max(1, ...trend.map((t) => t.submissions));
   const w = 520;
-  const h = 210;
-  const padL = 32;
+  const h = 216;
+  const padL = 34;
   const padB = 34;
-  const padT = 14;
+  const padT = 16;
   const plotW = w - padL - 18;
   const plotH = h - padT - padB;
   const pts = trend.map((t, i) => {
@@ -53,23 +53,32 @@ function renderTrendLineSvg(trend) {
     return { x, y, ...t };
   });
   const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const baseY = (padT + plotH).toFixed(1);
+  const areaD = pts.length > 1 ? `${d} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY} L ${pts[0].x.toFixed(1)} ${baseY} Z` : '';
 
   return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="Daily submission trend">
+    <defs>
+      <linearGradient id="trend-area-grad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="var(--navy)" stop-opacity="0.18" />
+        <stop offset="100%" stop-color="var(--navy)" stop-opacity="0.01" />
+      </linearGradient>
+    </defs>
     ${[0, 0.5, 1]
       .map((f) => {
         const y = padT + plotH * (1 - f);
-        return `<line x1="${padL}" y1="${y}" x2="${w - 18}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="3 3" />
-          <text x="${padL - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#64748b">${Math.round(maxVal * f)}</text>`;
+        return `<line x1="${padL}" y1="${y}" x2="${w - 18}" y2="${y}" stroke="var(--border)" stroke-dasharray="${f === 0 ? 'none' : '3 3'}" />
+          <text x="${padL - 8}" y="${y + 3.5}" text-anchor="end" font-family="var(--font-mono)" font-size="10" fill="var(--text-muted)">${Math.round(maxVal * f)}</text>`;
       })
       .join('')}
-    <path d="${d}" fill="none" stroke="#1e3a5f" stroke-width="2" />
+    ${areaD ? `<path d="${areaD}" fill="url(#trend-area-grad)" />` : ''}
+    <path d="${d}" fill="none" stroke="var(--navy)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
     ${pts
       .map(
-        (p) => `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="#1e3a5f"><title>${esc(p.date)}: ${p.submissions}</title></circle>`,
+        (p) => `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="var(--surface)" stroke="var(--navy)" stroke-width="2"><title>${esc(p.date)}: ${p.submissions}</title></circle>`,
       )
       .join('')}
-    <text x="${pts[0].x}" y="${h - 14}" text-anchor="start" font-size="9.5" fill="#64748b">${esc(pts[0].date)}</text>
-    ${pts.length > 1 ? `<text x="${pts[pts.length - 1].x}" y="${h - 14}" text-anchor="end" font-size="9.5" fill="#64748b">${esc(pts[pts.length - 1].date)}</text>` : ''}
+    <text x="${pts[0].x}" y="${h - 12}" text-anchor="start" font-family="var(--font-mono)" font-size="9.5" fill="var(--text-muted)">${esc(pts[0].date)}</text>
+    ${pts.length > 1 ? `<text x="${pts[pts.length - 1].x}" y="${h - 12}" text-anchor="end" font-family="var(--font-mono)" font-size="9.5" fill="var(--text-muted)">${esc(pts[pts.length - 1].date)}</text>` : ''}
   </svg>`;
 }
 

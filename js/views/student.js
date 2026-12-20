@@ -836,9 +836,9 @@ export function renderStudentPortal(root, ctx) {
       <div class="portal-shell">
         <header class="exam-header">
           <div class="exam-header-inner">
-            <div class="flex-1">
+            <div class="flex-1 min-w-0">
               <div class="truncate fw-700" style="font-family:var(--font-display);font-size:15px;">${esc(ex.title)}</div>
-              <div class="text-xs text-muted truncate tabular">Roll ${esc(student.rollNumber)} · ${answered} of ${questions.length} answered</div>
+              <div class="text-xs text-muted truncate tabular">Roll ${esc(student.rollNumber)} · ${answered} of ${questions.length} answered (${pct}%)</div>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               ${utilityTogglesHtml({ includeFullscreen: true })}
@@ -880,8 +880,9 @@ export function renderStudentPortal(root, ctx) {
                   <strong style="color:var(--text)">Question ${ex.idx + 1} of ${questions.length}</strong> · ${esc(q.category)} · ${q.type === 'fillup' ? 'Fill in the blank' : 'Multiple choice'}
                 </p>
                 <div class="flex items-center gap-1">
-                  <button type="button" class="btn btn-ghost btn-xs" id="btn-font-dec" aria-label="Decrease text size">A-</button>
-                  <button type="button" class="btn btn-ghost btn-xs" id="btn-font-inc" aria-label="Increase text size">A+</button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-font-dec" aria-label="Decrease text size" title="Decrease text size">A-</button>
+                  <span class="mono text-xs text-muted tabular" style="padding:0 4px;">${Math.round(ex.fontScale * 100)}%</span>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-font-inc" aria-label="Increase text size" title="Increase text size">A+</button>
                   <button type="button" class="btn btn-ghost btn-xs" id="btn-clear-ans" ${!curAns ? 'disabled' : ''}>Clear</button>
                 </div>
               </div>
@@ -1095,7 +1096,7 @@ export function renderStudentPortal(root, ctx) {
       <div class="portal-shell">
         <header class="topbar">
           <div class="topbar-inner">
-            <span class="brand">${esc(ps.institutionName)} (${esc(ps.institutionShort)})</span>
+            <span class="brand"><span class="brand-mark" aria-hidden="true">${ICONS.crest('icon-sm')}</span><span>${esc(ps.institutionName)} (${esc(ps.institutionShort)})</span></span>
             <div class="flex items-center gap-2">
               ${utilityTogglesHtml()}
               <button type="button" class="btn btn-ghost btn-xs" id="btn-lobby-back">Back to Examinations</button>
@@ -1105,8 +1106,8 @@ export function renderStudentPortal(root, ctx) {
         <main class="vvmg-lobby">
           <section class="card card-pad stack">
             <div class="vvmg-lobby-head">
-              <div>
-                <div class="flex flex-wrap items-center gap-2">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-3">
                   <span class="brand-badge">Ready to Begin</span>
                   <span class="os-badge ${osStatus.allowed ? 'ok' : 'warn'}">
                     ${osStatus.allowed ? ICONS.shieldCheck('icon-sm') : ICONS.alertTriangle('icon-sm')}
@@ -1288,9 +1289,9 @@ export function renderStudentPortal(root, ctx) {
                   const localLocked = exam.state !== 'SUBMITTED' && isLocalAttemptLocked(exam.scheduleId, student.rollNumber);
                   return `
               <div class="exam-row">
-                <div class="flex-1">
+                <div class="flex-1 min-w-0">
                   <p class="text-xs fw-500 text-muted">
-                    <span class="${statusClass(localLocked ? 'SUBMITTED' : exam.state)} fw-600">${esc(localLocked ? 'SUBMITTED' : exam.state)}</span> · <span class="tabular">${exam.durationMin} min</span>${exam.publication?.questionCount ? ` · ${exam.publication.questionCount} questions` : ''}
+                    <span class="${statusClass(localLocked ? 'SUBMITTED' : exam.state)} fw-600">${esc(localLocked ? 'Submitted' : exam.state)}</span> · <span class="tabular">${exam.durationMin} min</span>${exam.publication?.questionCount ? ` · <span class="tabular">${exam.publication.questionCount} questions</span>` : ''}
                   </p>
                   <h2 style="font-size:17px;margin-top:4px;">${esc(exam.title)}</h2>
                   <p class="text-xs text-muted tabular mt-1">Window: ${esc(formatIstDateTime(exam.opensAt))} to ${esc(formatIstDateTime(exam.closesAt))}</p>
@@ -1360,7 +1361,7 @@ export function renderStudentPortal(root, ctx) {
       <div class="portal-shell">
         <header class="topbar">
           <div class="topbar-inner">
-            <span class="brand">${esc(psNav.appName)}</span>
+            <span class="brand"><span class="brand-mark" aria-hidden="true">${ICONS.crest('icon-sm')}</span><span>${esc(psNav.appName)}</span></span>
             <nav class="topnav">
               <button type="button" class="topnav-link ${isExams && !state.receipt ? 'active' : ''}" data-tab="exams">Examinations</button>
               <button type="button" class="topnav-link ${!isExams && !state.receipt ? 'active' : ''}" data-tab="results">My Results</button>

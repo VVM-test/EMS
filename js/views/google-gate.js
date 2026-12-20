@@ -6,6 +6,7 @@
 import { getPortalSettings } from '../config.js';
 import { linkEmailToStudent, savePasswordCookieForEmail } from '../email-links.js';
 import { getTheme, saveUserContactEmail, toggleTheme } from '../extras.js';
+import { auth } from '../firebase.js';
 import {
   exchangeFirebaseTokenForGas,
   linkStudentEmail,
@@ -13,7 +14,7 @@ import {
   updateAdminAccount,
 } from '../firebase-auth-db.js';
 import { gasCall } from '../gas-client.js';
-import { describeGoogleAuthError, signInWithGoogleEmail } from '../google-auth.js';
+import { describeGoogleAuthError, signInWithGoogleEmail, signInWithGooglePrimary } from '../google-auth.js';
 import { ICONS } from '../icons.js';
 import { bannerHtml } from '../ui.js';
 import { esc } from '../utils.js';
@@ -47,7 +48,7 @@ export function renderGoogleGateView(root, ctx) {
       <div class="portal-shell">
         <header class="topbar">
           <div class="topbar-inner">
-            <span class="brand">${esc(ps.appName)}</span>
+            <span class="brand"><span class="brand-mark" aria-hidden="true">${ICONS.crest('icon-sm')}</span><span>${esc(ps.appName)}</span></span>
             <div class="flex items-center gap-2">
               <button type="button" class="icon-btn" id="gate-theme" aria-label="Toggle color theme" title="${dark ? 'Switch to light mode' : 'Switch to dark mode'}">
                 ${dark ? ICONS.sun('icon-sm') : ICONS.moon('icon-sm')}
@@ -62,8 +63,8 @@ export function renderGoogleGateView(root, ctx) {
         <main class="google-gate-main">
           <section class="card card-pad google-gate-card stack">
             <div class="google-gate-step">
-              <span class="brand-badge">Step 2 of 2 · Required</span>
-              <span class="text-xs text-muted">${isStudent ? `Linked: ${linkedCount}/${maxEmails} Gmails` : 'Admin Verification'}</span>
+              <span class="brand-badge">Step 2 of 2 · Required Gmail Verification</span>
+              <span class="text-xs text-muted mono tabular">${isStudent ? `${linkedCount}/${maxEmails} Gmails` : 'Admin Check'}</span>
             </div>
 
             <div>
@@ -123,7 +124,10 @@ export function renderGoogleGateView(root, ctx) {
       state.error = null;
       paint();
       try {
-        const { email, displayName: gName, uid, idToken } = await signInWithGoogleEmail();
+        const hasPrimaryFb = Boolean(session.firebaseUid && auth.currentUser);
+        const { email, displayName: gName, uid, idToken } = hasPrimaryFb
+          ? await signInWithGoogleEmail()
+          : await signInWithGooglePrimary();
         let nextUser = user;
         let gasUser = null;
 
@@ -202,18 +206,20 @@ export function renderGoogleGateView(root, ctx) {
           try {
             nextUser = await updateAdminAccount(
               { adminId: user.adminId, displayName: user.displayName, contactEmail: email },
-              { type: 'admin', id: user.adminId, uid: session.firebaseUid, email },
+              { type: 'admin', id: user.adminId, uid: session.firebaseUid || uid, email },
             );
           } catch (fsErr) {
             if (!gasUser) throw fsErr;
             nextUser = { ...user, ...gasUser, contactEmail: email };
           }
+        } else if (gasUser) {
+          nextUser = { ...user, ...gasUser, contactEmail: email };
         }
 
         const verifiedAt = new Date().toISOString();
         saveUserContactEmail(session.role, identifier, email, gName);
         void recordAuthAudit(
-          { type: session.type, id: user.studentId || user.adminId, uid: session.firebaseUid, email },
+          { type: session.type, id: user.studentId || user.adminId, uid: session.firebaseUid || uid, email },
           'auth.google.verify',
           identifier,
           'OK',
@@ -232,6 +238,8 @@ export function renderGoogleGateView(root, ctx) {
 
         ctx.setSession({
           ...session,
+          authProvider: hasPrimaryFb ? session.authProvider : 'firebase',
+          firebaseUid: session.firebaseUid || uid || auth.currentUser?.uid || null,
           token: nextToken,
           expiresAt: nextExpiresAt,
           user: nextUser,

@@ -76,7 +76,7 @@ export function renderAdminPortal(root, ctx) {
     const ps = getPortalSettings();
     return `
       <div class="sidebar-head">
-        <span class="brand">${esc(ps.appName || CONFIG.APP_NAME)}</span>
+        <span class="brand"><span class="brand-mark" aria-hidden="true">${ICONS.crest('icon-sm')}</span><span>${esc(ps.appName || CONFIG.APP_NAME)}</span></span>
         <button type="button" class="mobile-menu-btn" data-close-drawer aria-label="Close navigation">${ICONS.x()}</button>
       </div>
       <nav class="sidebar-nav" aria-label="Admin navigation">
@@ -229,7 +229,7 @@ export function renderAdminPortal(root, ctx) {
               <button type="button" class="icon-btn" id="adm-theme-btn" aria-label="Toggle color theme" title="Toggle light/dark theme">
                 ${getTheme() === 'dark' ? ICONS.sun('icon-sm') : ICONS.moon('icon-sm')}
               </button>
-              <span class="text-xs text-muted hide-mobile">${isSuperAdmin ? 'Super Admin' : 'Admin'} · ${esc(getPortalSettings().institutionShort || CONFIG.INSTITUTION_SHORT)}</span>
+              <span class="text-xs fw-500 text-muted hide-mobile">${isSuperAdmin ? 'Super Admin' : 'Admin'} · ${esc(getPortalSettings().institutionShort || CONFIG.INSTITUTION_SHORT)}</span>
             </div>
           </header>
           <main class="admin-content" id="admin-module-root"></main>

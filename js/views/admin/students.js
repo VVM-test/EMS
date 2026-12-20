@@ -422,7 +422,7 @@ export function mountStudents(container, { token, currentAdminId, currentAdminUi
                   </div>
                   ${primaryEmail ? `<div class="text-xs text-muted mono truncate" style="max-width:260px;" title="${esc(linked.map((e) => e.email).join(', ') || primaryEmail)}">${esc(primaryEmail)}${linked.length > 1 ? ` +${linked.length - 1} more` : ''}</div>` : ''}
                 </td>
-                <td class="text-xs fw-600 ${st.active ? 'st-ok' : 'st-neutral'}">${st.active ? 'ACTIVE' : 'INACTIVE'}</td>
+                <td class="text-xs fw-600 ${st.active ? 'st-ok' : 'st-neutral'}">${st.active ? 'Active' : 'Inactive'}</td>
                 <td class="text-xs text-muted tabular" style="white-space:nowrap;">${esc(formatIstDateTime(st.lastLoginAt))}</td>
                 <td class="text-right" style="white-space:nowrap;">
                   <div class="inline-flex items-center gap-3">

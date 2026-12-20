@@ -1,5 +1,5 @@
 /* VVM Enterprise LMS — Offline-Resilient Service Worker (PWA) */
-const CACHE_NAME = 'vvm-lms-shell-v10';
+const CACHE_NAME = 'vvm-lms-shell-v13';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -13,12 +13,24 @@ const SHELL_ASSETS = [
   './js/firebase.js',
   './js/firebase-auth-db.js',
   './js/firebase-config.js',
+  './js/gas-client.js',
   './js/google-auth.js',
+  './js/icons.js',
+  './js/parser.js',
+  './js/storage.js',
+  './js/ui.js',
+  './js/utils.js',
   './js/warning-page.js',
   './js/views/login.js',
   './js/views/google-gate.js',
   './js/views/student.js',
+  './js/views/admin.js',
+  './js/views/admin/overview.js',
+  './js/views/admin/analytics.js',
+  './js/views/admin/audit-logs.js',
+  './js/views/admin/backups.js',
   './js/views/admin/portal-controls.js',
+  './js/views/admin/publishing.js',
   './js/views/admin/students.js',
   './js/views/admin/results.js',
   './js/views/admin/exports.js',

@@ -97,7 +97,7 @@ export function renderLoginView(root, ctx) {
       <div class="portal-shell">
         <header class="topbar">
           <div class="topbar-inner">
-            <span class="brand">${esc(ps.appName)}</span>
+            <span class="brand"><span class="brand-mark" aria-hidden="true">${ICONS.crest('icon-sm')}</span><span>${esc(ps.appName)}</span></span>
             <nav class="topnav hide-mobile">
               <button type="button" class="topnav-link ${isStu ? 'active' : ''}" data-mode="student">Student Portal</button>
               <button type="button" class="topnav-link ${!isStu ? 'active' : ''}" data-mode="admin">Admin Console</button>
@@ -118,21 +118,21 @@ export function renderLoginView(root, ctx) {
           <div class="login-grid w-full">
             <div class="flex flex-col justify-between">
               <div>
-                <p class="text-sm fw-500 text-muted">${esc(ps.institutionName)} · ${esc(ps.subtitle)}</p>
+                <p class="hero-kicker">${esc(ps.institutionName)} · ${esc(ps.subtitle)}</p>
                 <h1 class="hero-headline">${esc(ps.heroTitle)}</h1>
                 <p class="hero-lead">${esc(ps.heroLead)}</p>
 
                 <div class="feature-strip">
                   <div>
-                    <p class="text-sm fw-600">Timed Assessments</p>
+                    <p class="text-sm fw-600"><span class="mono text-muted">01.</span> Timed Assessments</p>
                     <p class="text-sm text-muted mt-1">Take scheduled exams smoothly with automatic progress saving and instant score receipts.</p>
                   </div>
                   <div>
-                    <p class="text-sm fw-600">Firebase Sign-In</p>
+                    <p class="text-sm fw-600"><span class="mono text-muted">02.</span> Firebase Sign-In</p>
                     <p class="text-sm text-muted mt-1">Access your account with Google Sign-In or your roll number across any supported device.</p>
                   </div>
                   <div>
-                    <p class="text-sm fw-600">Guided Administration</p>
+                    <p class="text-sm fw-600"><span class="mono text-muted">03.</span> Guided Administration</p>
                     <p class="text-sm text-muted mt-1">Dedicated workspace for teachers and school leaders to manage accounts, tests, and results.</p>
                   </div>
                 </div>
@@ -374,7 +374,9 @@ export function renderLoginView(root, ctx) {
           ctx.setSession(session);
         } else {
           ctx.clearPendingAuth();
-          const session = await signInAdminWithPasswordFirebase(state.identifier.trim(), state.password);
+          const session = await signInAdminWithPasswordFirebase(state.identifier.trim(), state.password, {
+            pendingGoogle: state.pendingGoogle,
+          });
           ctx.setSession(session);
         }
       } catch (err) {

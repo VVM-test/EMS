@@ -3,6 +3,11 @@ function svg(body, extra = '') {
 }
 
 export const ICONS = {
+  crest: (c = '') =>
+    svg(
+      '<path d="M12 2 4 5.5v6.2c0 5.1 3.4 9.5 8 10.8 4.6-1.3 8-5.7 8-10.8V5.5L12 2z"/><path d="M8.5 10.5 12 14l4.5-5"/>',
+      c,
+    ),
   refresh: (c = '') => svg('<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>', c),
   arrowRight: (c = '') => svg('<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>', c),
   arrowLeft: (c = '') => svg('<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>', c),

@@ -756,6 +756,40 @@ export async function resolveFirebaseUserSession(fbUser, { existingGasToken = nu
         };
       }
     }
+
+    // 5. Fallback: resolve via Apps Script Exam Engine (`auth/firebase/exchange`)
+    // Covers admins/students who verified their original Gmail on GAS before Firestore sync ran
+    if (fbUser.emailVerified) {
+      const ex = existingGasToken
+        ? null
+        : await exchangeFirebaseTokenForGas(fbUser);
+      if (ex?.token && ex?.user) {
+        if (ex.type === 'admin' || ex.role === 'ADMIN' || ex.role === 'SUPER_ADMIN') {
+          return {
+            authProvider: 'firebase',
+            firebaseUid: uid,
+            token: ex.token,
+            expiresAt: ex.expiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+            sessionEpoch: Number(ex.user.sessionEpoch) || 0,
+            type: 'admin',
+            role: ex.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
+            user: { ...ex.user, contactEmail: ex.user.contactEmail || authEmail },
+            googleEmail: authEmail,
+            googleDisplayName: fbUser.displayName || ex.user.displayName || '',
+            googleVerifiedAt: nowIso,
+          };
+        }
+        if (ex.type === 'student' || ex.role === 'STUDENT') {
+          return buildGasStudentSession({
+            gasUser: ex.user,
+            gasToken: ex.token,
+            gasExpiresAt: ex.expiresAt,
+            fbUser,
+            linkedEmailHint: authEmail,
+          });
+        }
+      }
+    }
   }
 
   return null;
@@ -1130,129 +1164,105 @@ export async function signInStudentWithPasswordFirebase(identifierInput, passwor
   return session;
 }
 
-export async function signInAdminWithPasswordFirebase(usernameInput, password) {
+export async function signInAdminWithPasswordFirebase(usernameInput, password, { pendingGoogle = null } = {}) {
   const raw = String(usernameInput || '').trim();
   const isEmailInput = raw.includes('@');
   const unNorm = isEmailInput ? '' : normalizeUsername(raw);
-  const candidateAuthEmail = isEmailInput ? normalizeEmail(raw) : adminSyntheticAuthEmail(unNorm);
 
-  let fbUser = null;
-  let gasResult = null;
-  let firebaseAuthErr = null;
-
-  try {
-    const cred = await firebaseAuthApi.signInWithEmailAndPassword(auth, candidateAuthEmail, password);
-    fbUser = cred.user;
-  } catch (err) {
-    firebaseAuthErr = err;
-  }
-
-  if (!fbUser && !isEmailInput) {
-    const code = String(firebaseAuthErr?.code || '');
-    const canTryGasMigrate =
-      code === 'auth/user-not-found' ||
-      code === 'auth/invalid-credential' ||
-      code === 'auth/invalid-login-credentials' ||
-      code === 'auth/operation-not-allowed';
-
-    if (canTryGasMigrate) {
-      try {
-        gasResult = await gasCall(
-          'auth/admin/login',
-          { username: unNorm, password },
-          { skipAuthHandler: true },
-        );
-      } catch (gasErr) {
-        if (code === 'auth/operation-not-allowed') {
-          throw new Error(
-            'Email/Password sign-in is disabled in Firebase Console (Authentication → Sign-in method) and fallback failed.',
-          );
-        }
-        throw gasErr;
-      }
-
-      if (code === 'auth/operation-not-allowed') {
-        throw new Error(
-          'Enable Email/Password in Firebase Console → Authentication → Sign-in method, or use "Sign in with Google".',
-        );
-      }
-
-      const gasUser = gasResult.data.user || {};
-      const finalUn = normalizeUsername(gasUser.username || unNorm);
-      const authEmail = adminSyntheticAuthEmail(finalUn);
-      fbUser = await provisionAuthUserOnPrimary(authEmail, password, gasUser.displayName || finalUn);
-
-      const adminId = gasUser.adminId || `ADM_${finalUn.replace(/[^a-z0-9_-]/g, '_')}`;
-      const role = gasUser.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN';
-      const contactEmail = normalizeEmail(gasUser.contactEmail || '');
-      await setDoc(
-        doc(db, COLLECTIONS.ADMINS, adminId),
-        {
-          adminId,
-          username: finalUn,
-          displayName: String(gasUser.displayName || finalUn).slice(0, 60),
-          role,
-          active: gasUser.active !== false,
-          contactEmail,
-          authEmail,
-          uid: fbUser.uid,
-          sessionEpoch: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          lastLoginAt: serverTimestamp(),
-          createdBy: 'gas_migration',
-        },
-        { merge: true },
-      );
-      if (contactEmail) {
-        await writeEmailLinkRecord({
-          email: contactEmail,
-          ownerType: 'ADMIN',
-          ownerId: adminId,
-          username: finalUn,
-          role,
-          displayName: gasUser.displayName || finalUn,
-          verified: true,
-          addedBy: 'gas_migration',
-        });
-      }
-      await upsertUserDoc(fbUser.uid, {
-        email: authEmail,
-        displayName: gasUser.displayName || finalUn,
-        role,
-        accountType: 'admin',
-        accountId: adminId,
-        username: finalUn,
-        active: true,
-        sessionEpoch: 0,
-        authProvider: 'password',
-        lastLoginAt: new Date().toISOString(),
-      });
-    } else {
-      throw new Error(describeFirebasePasswordError(firebaseAuthErr));
-    }
-  } else if (!fbUser) {
-    throw new Error(describeFirebasePasswordError(firebaseAuthErr));
-  }
-
-  if (!gasResult && !isEmailInput) {
+  // Username sign-in: authenticate against Apps Script Exam Engine first so we NEVER create synthetic @admin.vvm-lms.local users in Firebase Auth.
+  // First-time admins without a linked email will proceed to Step 2 (Google Gate) to verify & collect their real Gmail ID.
+  if (!isEmailInput) {
+    let gasResult = null;
+    let gasErr = null;
     try {
-      const idToken = fbUser ? await fbUser.getIdToken().catch(() => null) : null;
       gasResult = await gasCall(
         'auth/admin/login',
-        { username: unNorm, password, ...(idToken ? { idToken } : {}) },
+        {
+          username: unNorm,
+          password,
+          ...(pendingGoogle?.idToken ? { idToken: pendingGoogle.idToken } : {}),
+        },
         { skipAuthHandler: true },
       );
-    } catch {
-      gasResult = null;
+    } catch (err) {
+      gasErr = err;
     }
+
+    if (gasResult?.data?.user) {
+      let gasUser = gasResult.data.user;
+      if (!gasUser.contactEmail && pendingGoogle?.email && pendingGoogle?.uid) {
+        try {
+          const verRes = await gasCall(
+            'auth/google/verify',
+            {
+              email: pendingGoogle.email,
+              displayName: pendingGoogle.displayName || '',
+              ...(pendingGoogle.idToken ? { idToken: pendingGoogle.idToken } : {}),
+            },
+            { token: gasResult.data.token, skipAuthHandler: true },
+          );
+          if (verRes?.data?.user) gasUser = verRes.data.user;
+          else gasUser = { ...gasUser, contactEmail: pendingGoogle.email };
+        } catch {
+          // Leave empty so Google Gate collects/retries verification
+        }
+      }
+
+      const realEmail = normalizeEmail(gasUser.contactEmail || '');
+      const fbCurrent =
+        auth.currentUser && !normalizeEmail(auth.currentUser.email).endsWith('.vvm-lms.local')
+          ? auth.currentUser
+          : null;
+
+      return {
+        authProvider: fbCurrent ? 'firebase' : 'gas',
+        firebaseUid: fbCurrent?.uid || gasUser.firebaseUid || null,
+        token: gasResult.data.token || null,
+        expiresAt: gasResult.data.expiresAt || new Date(Date.now() + 12 * 3600000).toISOString(),
+        sessionEpoch: Number(gasUser.sessionEpoch) || 0,
+        type: 'admin',
+        role: gasUser.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
+        user: { ...gasUser, contactEmail: realEmail },
+        googleEmail: realEmail,
+        googleDisplayName: pendingGoogle?.displayName || fbCurrent?.displayName || gasUser.displayName || unNorm,
+        googleVerifiedAt: realEmail ? gasUser.googleVerifiedAt || new Date().toISOString() : null,
+      };
+    }
+
+    // Legacy fallback: only if a pre-existing synthetic @admin.vvm-lms.local user already exists in Firebase Auth
+    try {
+      const cred = await firebaseAuthApi.signInWithEmailAndPassword(auth, adminSyntheticAuthEmail(unNorm), password);
+      const fbUser = cred.user;
+      const session = await resolveFirebaseUserSession(fbUser);
+      if (session && (session.role === 'ADMIN' || session.role === 'SUPER_ADMIN')) {
+        void recordAuthAudit(
+          { type: 'admin', id: session.user.adminId, uid: fbUser.uid, email: fbUser.email },
+          'auth.admin.login',
+          session.user.username,
+          'OK',
+          'Legacy Firebase Auth admin password sign-in',
+        );
+        return session;
+      }
+      await signOutFirebase();
+    } catch {
+      // Ignore legacy fallback failure; raise the authoritative GAS error below
+    }
+
+    throw gasErr || new Error('Invalid administrator username or password.');
   }
 
-  const session = await resolveFirebaseUserSession(fbUser, {
-    existingGasToken: gasResult?.data?.token || null,
-    existingGasExpiresAt: gasResult?.data?.expiresAt || null,
-  });
+  // Direct email + password sign-in (uses the administrator's real email in Firebase Auth)
+  const candidateEmail = normalizeEmail(raw);
+  let fbUser = null;
+  try {
+    const cred = await firebaseAuthApi.signInWithEmailAndPassword(auth, candidateEmail, password);
+    fbUser = cred.user;
+  } catch (err) {
+    throw new Error(describeFirebasePasswordError(err));
+  }
 
+  const session = await resolveFirebaseUserSession(fbUser);
   if (!session || (session.role !== 'ADMIN' && session.role !== 'SUPER_ADMIN')) {
     await signOutFirebase();
     throw new Error('No active administrator account is linked to these credentials.');
@@ -1263,7 +1273,7 @@ export async function signInAdminWithPasswordFirebase(usernameInput, password) {
     'auth.admin.login',
     session.user.username,
     'OK',
-    'Firebase Auth password sign-in',
+    'Firebase Auth admin sign-in',
   );
 
   return session;
@@ -1471,13 +1481,19 @@ export async function linkGoogleUserToStudent({ rollNumber, password, googleUser
  */
 export async function verifyActiveSessionInFirestore(session) {
   if (!session) return { valid: false, reason: 'No active session.' };
+  if (session.authProvider === 'gas' && session.token) {
+    return { valid: true };
+  }
   const uid = auth.currentUser?.uid || session.firebaseUid;
   if (!uid) return { valid: false, reason: 'Firebase authentication session ended.' };
 
   if (session.type === 'admin' && session.user?.adminId) {
     try {
       const snap = await getDoc(doc(db, COLLECTIONS.ADMINS, session.user.adminId));
-      if (!snap.exists()) return { valid: false, reason: 'Administrator account no longer exists.' };
+      if (!snap.exists()) {
+        // Admin may have signed in via GAS exchange while Firestore reconciliation is pending
+        return session.token ? { valid: true } : { valid: false, reason: 'Administrator account no longer exists.' };
+      }
       const admin = mapAdminDoc(snap);
       if (!admin.active) return { valid: false, reason: 'This administrator account has been deactivated.' };
       if (typeof session.sessionEpoch === 'number' && admin.sessionEpoch !== session.sessionEpoch) {
@@ -1524,7 +1540,10 @@ export async function listAdminAccounts() {
   }
 }
 
-export async function createAdminAccount({ username, displayName, role = 'ADMIN', contactEmail = '', password = '' }, actor = {}) {
+export async function createAdminAccount(
+  { adminId: preferredAdminId = '', username, displayName, role = 'ADMIN', contactEmail = '', password = '', hasGasEngine = false },
+  actor = {},
+) {
   const un = normalizeUsername(username);
   if (!/^[a-z0-9._-]{3,40}$/.test(un)) {
     throw new Error('Username must be 3–40 lowercase letters, numbers, dots, underscores, or hyphens.');
@@ -1534,11 +1553,13 @@ export async function createAdminAccount({ username, displayName, role = 'ADMIN'
   if (cleanEmail && !isValidEmail(cleanEmail)) {
     throw new Error('Enter a valid contact email address.');
   }
-  if (!cleanEmail && (!password || password.length < 10)) {
-    throw new Error('Provide either a password (min 10 characters) or a contact Gmail for Google Sign-In.');
+  if (!password || password.length < 10) {
+    if (!cleanEmail) {
+      throw new Error('Administrator password must be at least 10 characters.');
+    }
   }
-  if (password && password.length < 10) {
-    throw new Error('Admin password must be at least 10 characters.');
+  if (!cleanEmail && !hasGasEngine) {
+    throw new Error('Connect the Exam Engine first so the administrator password is stored in Apps Script and their real Gmail is collected on first sign-in.');
   }
 
   const existing = await getDocs(query(collection(db, COLLECTIONS.ADMINS), where('username', '==', un), limit(1)));
@@ -1553,17 +1574,21 @@ export async function createAdminAccount({ username, displayName, role = 'ADMIN'
     }
   }
 
-  const adminId = makeShortId('ADM');
-  const authEmail = adminSyntheticAuthEmail(un);
+  const adminId = String(preferredAdminId || '').trim() || makeShortId('ADM');
   const finalName = String(displayName || un).trim().slice(0, 60);
 
-  let authProvisionNote = '';
-  if (password) {
-    const prov = await provisionAuthUserIsolated(authEmail, password, finalName);
+  // Never pre-create synthetic `@admin.vvm-lms.local` accounts in Firebase Authentication.
+  // Only provision a Firebase Auth password account when a real email is supplied AND no Exam Engine is attached;
+  // otherwise wait for the administrator's first Google Sign-In to link their genuine Gmail account.
+  let authProvisionNote = cleanEmail
+    ? ''
+    : ' Original Gmail will be collected when the administrator first signs in.';
+  if (cleanEmail && password && !hasGasEngine) {
+    const prov = await provisionAuthUserIsolated(cleanEmail, password, finalName);
     if (!prov.ok) {
       authProvisionNote =
         prov.code === 'auth/operation-not-allowed'
-          ? ' (Enable Email/Password in Firebase Console for password login; Google Sign-In works immediately if email is set.)'
+          ? ' (Google Sign-In works immediately for this email.)'
           : ` (${prov.message})`;
     }
   }
@@ -1577,7 +1602,7 @@ export async function createAdminAccount({ username, displayName, role = 'ADMIN'
       role: normRole,
       active: true,
       contactEmail: cleanEmail,
-      authEmail: password ? authEmail : cleanEmail,
+      authEmail: cleanEmail,
       uid: null,
       sessionEpoch: 0,
       createdAt: serverTimestamp(),
@@ -2255,26 +2280,35 @@ export async function syncAccountsFromGasToFirestore({ token, includeStudents = 
   }
 
   if (includeAdmins) {
+    const existingSnap = await getDocs(query(collection(db, COLLECTIONS.ADMINS), limit(200)));
+    const byUsername = new Map();
+    existingSnap.docs.forEach((d) => {
+      const m = mapAdminDoc(d);
+      if (m?.username) byUsername.set(m.username, m);
+    });
+
     const res = await gasCall('admin/accounts', { op: 'list' }, { token });
     const accounts = res.data?.accounts || [];
     const batch = writeBatch(db);
     for (const a of accounts) {
-      const adminId = a.adminId || makeShortId('ADM');
-      const email = normalizeEmail(a.contactEmail || '');
+      const un = normalizeUsername(a.username);
+      const existing = byUsername.get(un);
+      const adminId = existing?.adminId || a.adminId || makeShortId('ADM');
+      const email = normalizeEmail(a.contactEmail || existing?.contactEmail || '');
+      const cleanAuthEmail = email || (existing?.authEmail && !existing.authEmail.endsWith('.vvm-lms.local') ? existing.authEmail : '');
       batch.set(
         doc(db, COLLECTIONS.ADMINS, adminId),
         {
           adminId,
-          username: normalizeUsername(a.username),
+          username: un,
           displayName: String(a.displayName || a.username).slice(0, 60),
           role: a.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
           active: a.active !== false,
           contactEmail: email,
-          authEmail: adminSyntheticAuthEmail(a.username),
-          sessionEpoch: 0,
+          authEmail: cleanAuthEmail,
+          sessionEpoch: existing?.sessionEpoch ?? 0,
           updatedAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          createdBy: 'gas_sync',
+          ...(existing ? {} : { createdAt: serverTimestamp(), createdBy: 'gas_sync' }),
         },
         { merge: true },
       );
@@ -2286,7 +2320,7 @@ export async function syncAccountsFromGasToFirestore({ token, includeStudents = 
             email,
             ownerType: 'ADMIN',
             ownerId: adminId,
-            username: normalizeUsername(a.username),
+            username: un,
             role: a.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
             displayName: a.displayName || a.username,
             verified: true,
@@ -2304,4 +2338,85 @@ export async function syncAccountsFromGasToFirestore({ token, includeStudents = 
 
   void recordAuthAudit(actor, 'accounts.syncFromGas', 'firestore', 'OK', `students=${studentsSynced}, admins=${adminsSynced}`);
   return { studentsSynced, adminsSynced, tempHelper: generateTempPassword(8) };
+}
+
+/**
+ * Reconciles newly verified Google emails from Apps Script admin accounts back into Firestore
+ * without overwriting pending admin records. Intended to run automatically when a Super Admin views Admin Accounts.
+ */
+export async function reconcileGasAdminsIntoFirestore(fsAdmins = [], gasAccounts = [], actor = {}) {
+  if (!Array.isArray(gasAccounts) || !gasAccounts.length) return false;
+  const fsByUn = new Map();
+  fsAdmins.forEach((a) => {
+    if (a?.username) fsByUn.set(normalizeUsername(a.username), a);
+  });
+
+  let updatedAny = false;
+  for (const ga of gasAccounts) {
+    const un = normalizeUsername(ga.username);
+    if (!un) continue;
+    const gasEmail = normalizeEmail(ga.contactEmail || '');
+    const fsMatch = fsByUn.get(un);
+    if (!fsMatch) {
+      const adminId = ga.adminId || makeShortId('ADM');
+      await setDoc(
+        doc(db, COLLECTIONS.ADMINS, adminId),
+        {
+          adminId,
+          username: un,
+          displayName: String(ga.displayName || un).slice(0, 60),
+          role: ga.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
+          active: ga.active !== false,
+          contactEmail: gasEmail,
+          authEmail: gasEmail,
+          uid: ga.firebaseUid || null,
+          sessionEpoch: Number(ga.sessionEpoch) || 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          lastLoginAt: null,
+          createdBy: 'gas_reconcile',
+        },
+        { merge: true },
+      ).catch(() => {});
+      if (gasEmail) {
+        await writeEmailLinkRecord({
+          email: gasEmail,
+          ownerType: 'ADMIN',
+          ownerId: adminId,
+          username: un,
+          role: ga.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN',
+          displayName: ga.displayName || un,
+          verified: true,
+          addedBy: actor?.id || 'gas_reconcile',
+        }).catch(() => {});
+      }
+      updatedAny = true;
+      continue;
+    }
+
+    const staleSynthetic = Boolean(fsMatch.authEmail && fsMatch.authEmail.endsWith('.vvm-lms.local'));
+    const nextEmail = gasEmail || fsMatch.contactEmail || '';
+    const needsUpdate = (gasEmail && fsMatch.contactEmail !== gasEmail) || staleSynthetic;
+    if (needsUpdate) {
+      await updateDoc(doc(db, COLLECTIONS.ADMINS, fsMatch.adminId), {
+        contactEmail: nextEmail,
+        authEmail: nextEmail,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      if (nextEmail) {
+        await writeEmailLinkRecord({
+          email: nextEmail,
+          ownerType: 'ADMIN',
+          ownerId: fsMatch.adminId,
+          username: un,
+          role: fsMatch.role,
+          displayName: fsMatch.displayName || un,
+          verified: true,
+          addedBy: actor?.id || 'gas_reconcile',
+        }).catch(() => {});
+      }
+      updatedAny = true;
+    }
+  }
+  return updatedAny;
 }

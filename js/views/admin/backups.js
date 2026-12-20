@@ -94,7 +94,7 @@ export function mountBackups(container, { token }) {
             .map(
               (b) => `<tr>
                 <td class="mono text-xs fw-600">${esc(b.backupId)}</td>
-                <td class="text-xs text-muted" style="text-transform:uppercase;">${esc(b.kind)}</td>
+                <td class="mono text-xs text-muted">${esc(String(b.kind || '').charAt(0).toUpperCase() + String(b.kind || '').slice(1))}</td>
                 <td class="text-right mono text-xs tabular">${formatBytes(b.size)}</td>
                 <td class="text-xs text-muted tabular" style="white-space:nowrap;">${esc(formatIstDateTime(b.createdAt))}</td>
                 <td class="text-right" style="white-space:nowrap;">

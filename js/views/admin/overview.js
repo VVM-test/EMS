@@ -58,7 +58,7 @@ export function mountOverview(container, { token, isSuperAdmin, getBackend, atta
     const quickBar = `
       <section class="card card-pad-sm">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs fw-600 text-muted" style="text-transform:uppercase;letter-spacing:0.04em;">Quick Controls</span>
+          <span class="text-xs fw-600 text-muted">Quick Actions</span>
           <div class="flex flex-wrap gap-2">
             <button type="button" class="btn btn-secondary btn-xs" data-nav="tests">${ICONS.fileText('icon-sm')} Tests</button>
             <button type="button" class="btn btn-secondary btn-xs" data-nav="schedules">${ICONS.calendar('icon-sm')} Scheduler</button>
@@ -101,7 +101,10 @@ export function mountOverview(container, { token, isSuperAdmin, getBackend, atta
           ${metrics
             .map(
               (m) => `<button type="button" class="kpi-card" data-nav="${m.nav}">
-                <div class="kpi-label">${esc(m.label)}</div>
+                <div class="flex items-center justify-between gap-2 w-full">
+                  <div class="kpi-label">${esc(m.label)}</div>
+                  <span class="text-muted">${ICONS.arrowRight('icon-sm')}</span>
+                </div>
                 <div class="kpi-value">${m.val}</div>
                 <div class="kpi-sub tabular">${esc(m.sub)}</div>
               </button>`,
