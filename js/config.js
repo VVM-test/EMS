@@ -14,7 +14,7 @@ export const CONFIG = Object.freeze({
 
   // Single centralized backend endpoint
   GAS_API_URL:
-    'https://script.google.com/macros/s/AKfycbwx-Ws5aH0oSefjxyic7aJKy8GXdejYUEgDxYPizSNThi8f-sGnhIjs1G_6xj_c8XGs/exec',
+    'https://script.google.com/macros/s/AKfycbwgxN9e5c-tfL4v-i9taTZ5YrBvqkHOh5oBu-94gyyzpzqUFnS6xK2zS4UlDo48ClQj/exec',
 
   // Public read-only fallback base URL (server publication.baseUrl takes precedence)
   DEFAULT_PAGES_BASE_URL: 'https://vvm-test.github.io/DB-en/',

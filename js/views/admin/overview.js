@@ -1,13 +1,13 @@
 import { getPortalSettings } from '../../config.js';
 import { listAllLinkedEmails } from '../../email-links.js';
-import { getFirestoreConnectionStatus } from '../../firebase.js';
-import { getStudentCountsFromFirestore } from '../../firebase-auth-db.js';
+import { auth, getFirestoreConnectionStatus } from '../../firebase.js';
+import { exchangeFirebaseTokenForGas, getStudentCountsFromFirestore } from '../../firebase-auth-db.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, loadingRowsHtml, pageHeaderHtml } from '../../ui.js';
 import { esc, formatIstDateTime, statusClass } from '../../utils.js';
 
-export function mountOverview(container, { token, isSuperAdmin, navigate }) {
+export function mountOverview(container, { token, isSuperAdmin, getBackend, attachGasToken, navigate }) {
   let data = null;
   let fsCounts = null;
   let loading = true;
@@ -18,9 +18,17 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
     error = null;
     paint();
     try {
+      let activeToken = token;
+      if (!activeToken && auth.currentUser) {
+        const ex = await exchangeFirebaseTokenForGas(auth.currentUser, 'admin');
+        if (ex?.token) {
+          attachGasToken?.(ex.token, ex.expiresAt);
+          return;
+        }
+      }
       const [counts, gasRes] = await Promise.all([
         getStudentCountsFromFirestore().catch(() => null),
-        token ? gasCall('admin/dashboard', {}, { token }) : Promise.resolve(null),
+        activeToken ? gasCall('admin/dashboard', {}, { token: activeToken }) : Promise.resolve(null),
       ]);
       fsCounts = counts;
       if (gasRes?.data) data = gasRes.data;
@@ -101,7 +109,14 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
             .join('')}
         </div>
 
-        ${!token ? bannerHtml('info', 'Signed in via Firebase Auth &amp; Firestore. Account management, linked Gmails, and Portal Controls are live — open any exam workspace tab when ready to connect the Apps Script exam engine.') : ''}
+        ${
+          !token
+            ? bannerHtml(
+                'info',
+                `Signed in via Firebase Auth &amp; Firestore${getBackend?.()?.version ? ` (Apps Script deployment detected: <span class="mono">v${esc(getBackend().version)}</span>)` : ''}. To connect Google Drive, Sheets, GitHub, and Discord telemetry automatically with Google Sign-In, redeploy <span class="mono">Code.gs (v1.4.0)</span> on your existing Apps Script deployment or <button type="button" class="btn-link" data-nav="integrations">connect manually</button>.`,
+              )
+            : ''
+        }
 
         <div class="grid-7-5 stack-sm" style="margin-top:0;">
           <section class="card" style="overflow:hidden;">
@@ -137,10 +152,11 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
             </div>
             <dl class="kv-list">
               <div class="kv-row"><dt class="text-muted">Firebase Auth &amp; Firestore</dt><dd class="fw-600 ${fbConn.checked ? (fbConn.ok && !fbConn.rulesPending ? 'st-ok' : 'st-warn') : 'text-muted'}">${fbConn.checked ? (fbConn.ok ? (fbConn.rulesPending ? 'Connected (Publish Rules)' : 'Connected') : 'Offline') : 'Initializing'}</dd></div>
-              <div class="kv-row"><dt class="text-muted">Google Drive store</dt><dd class="fw-600 ${data ? (data.integrations.drive.ok ? 'st-ok' : 'st-err') : 'text-muted'}">${data ? (data.integrations.drive.ok ? 'Connected' : 'Unreachable') : 'Not connected'}</dd></div>
-              <div class="kv-row"><dt class="text-muted">Google Sheets ledger</dt><dd class="fw-600 ${data ? (data.integrations.sheets.ok ? 'st-ok' : 'st-err') : 'text-muted'}">${data ? (data.integrations.sheets.ok ? 'Connected' : 'Unreachable') : 'Not connected'}</dd></div>
-              <div class="kv-row"><dt class="text-muted">GitHub publishing token</dt><dd class="fw-600 ${data ? (data.integrations.github.tokenConfigured ? 'st-ok' : 'st-warn') : 'text-muted'}">${data ? (data.integrations.github.tokenConfigured ? 'Configured' : 'Missing') : 'Not connected'}</dd></div>
-              <div class="kv-row"><dt class="text-muted">Discord webhooks</dt><dd class="text-xs text-muted">${esc(discordList || (data ? 'None configured' : '—'))}</dd></div>
+              <div class="kv-row"><dt class="text-muted">Apps Script Exam Engine</dt><dd class="fw-600 ${data ? 'st-ok' : getBackend?.()?.reachable ? 'st-warn' : 'text-muted'}">${data ? `Connected (${esc(data.version || 'OK')})` : getBackend?.()?.reachable ? `v${esc(getBackend().version || '?')} · Engine Auth Required` : 'Checking…'}</dd></div>
+              <div class="kv-row"><dt class="text-muted">Google Drive store</dt><dd class="fw-600 ${data ? (data.integrations.drive.ok ? 'st-ok' : 'st-err') : 'text-muted'}">${data ? (data.integrations.drive.ok ? 'Connected' : 'Unreachable') : 'Pending Engine Auth'}</dd></div>
+              <div class="kv-row"><dt class="text-muted">Google Sheets ledger</dt><dd class="fw-600 ${data ? (data.integrations.sheets.ok ? 'st-ok' : 'st-err') : 'text-muted'}">${data ? (data.integrations.sheets.ok ? 'Connected' : 'Unreachable') : 'Pending Engine Auth'}</dd></div>
+              <div class="kv-row"><dt class="text-muted">GitHub publishing token</dt><dd class="fw-600 ${data ? (data.integrations.github.tokenConfigured ? 'st-ok' : 'st-warn') : 'text-muted'}">${data ? (data.integrations.github.tokenConfigured ? 'Configured' : 'Missing') : 'Pending Engine Auth'}</dd></div>
+              <div class="kv-row"><dt class="text-muted">Discord webhooks</dt><dd class="text-xs text-muted">${esc(discordList || (data ? 'None configured' : 'Pending Engine Auth'))}</dd></div>
               <div class="kv-row"><dt class="text-muted">Max Sneak-Outs / Gmails</dt><dd class="mono text-xs fw-600">${ps.maxSneakOuts} switches · ${ps.maxLinkedEmails} Gmails</dd></div>
               <div class="kv-row"><dt class="text-muted">Google Gate / OS Gate</dt><dd class="mono text-xs">${ps.requireGoogleGate ? 'Google ON' : 'Google OFF'} · ${ps.enforceOsGate ? 'OS Strict' : 'Desktop OK'}</dd></div>
               <div class="kv-row"><dt class="text-muted">Cookie Login / No-Answers</dt><dd class="mono text-xs">${ps.allowCookieLogin ? 'Cookie ON' : 'Cookie OFF'} · ${ps.strictNoAnswers ? 'Hidden' : 'Shown'}</dd></div>

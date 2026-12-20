@@ -103,12 +103,17 @@ export function renderAdminPortal(root, ctx) {
   }
 
   function renderGasBridgeCard(container, label) {
+    const be = ctx.getBackend ? ctx.getBackend() : null;
+    const versionNote =
+      be?.reachable && be?.version && be.version < '1.4.0'
+        ? ` Currently detected deployment is <span class="mono">v${esc(be.version)}</span> — redeploy <span class="mono">Code.gs (v1.4.0)</span> via <strong>Manage deployments → Edit → New version</strong> for automatic Google SSO, or sign in below.`
+        : '';
     container.innerHTML = `
       <div class="stack" style="max-width:520px;">
         <div>
           <h1 style="font-size:22px;">${esc(label)}</h1>
           <p class="text-sm text-muted mt-1">
-            You are signed in via Firebase${ctx.session.googleEmail ? ` (<span class="mono">${esc(ctx.session.googleEmail)}</span>)` : ''}. Sign in once with an Apps Script administrator credential to unlock Google Drive/Sheets exam operations.
+            You are signed in via Firebase${ctx.session.googleEmail ? ` (<span class="mono">${esc(ctx.session.googleEmail)}</span>)` : ''}. Sign in once with an Apps Script administrator credential to unlock Google Drive/Sheets exam operations.${versionNote}
           </p>
         </div>
         ${gasBridgeError ? bannerHtml('error', esc(gasBridgeError)) : ''}
@@ -169,6 +174,9 @@ export function renderAdminPortal(root, ctx) {
       currentAdminUid: ctx.session.firebaseUid || admin.uid || '',
       currentAdminEmail: ctx.session.googleEmail || admin.contactEmail || '',
       currentUsername: admin.username || '',
+      getBackend: ctx.getBackend,
+      refreshBackend: ctx.refreshBackend,
+      attachGasToken: ctx.attachGasToken,
       navigate,
       onSettingsChanged: () => paint(),
     };
