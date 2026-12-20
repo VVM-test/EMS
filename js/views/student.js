@@ -9,6 +9,11 @@ import {
   unlinkEmailFromStudent,
 } from '../email-links.js';
 import {
+  findStudentByRoll,
+  linkStudentEmail,
+  unlinkStudentEmail,
+} from '../firebase-auth-db.js';
+import {
   SneakOutTracker,
   collectDeviceDiagnostics,
   collectNetworkTelemetry,
@@ -67,9 +72,12 @@ export function renderStudentPortal(root, ctx) {
     tab: 'exams',
     exams: [],
     results: [],
-    loadingExams: true,
+    linkedEmails: Array.isArray(student.linkedEmails) ? student.linkedEmails : getLinkedEmails(student.rollNumber),
+    loadingExams: Boolean(token),
     loadingResults: false,
     error: null,
+    bridgeBusy: false,
+    bridgeError: null,
     receipt: null, // { data, duplicate }
     lobbyExam: null,
     lobbyError: '',
@@ -220,7 +228,24 @@ export function renderStudentPortal(root, ctx) {
     }, 15000);
   }
 
+  async function refreshLinkedEmailsFromFirestore() {
+    try {
+      const stuDoc = await findStudentByRoll(student.rollNumber);
+      if (!disposed && stuDoc && Array.isArray(stuDoc.linkedEmails)) {
+        state.linkedEmails = stuDoc.linkedEmails;
+        if (!state.active) paint();
+      }
+    } catch {
+      // keep cached list if Firestore lookup fails
+    }
+  }
+
   async function loadExams(silent = false) {
+    if (!token) {
+      state.loadingExams = false;
+      if (!state.active) paint();
+      return;
+    }
     if (!silent) {
       state.loadingExams = true;
       state.error = null;
@@ -243,6 +268,11 @@ export function renderStudentPortal(root, ctx) {
   }
 
   async function loadResults() {
+    if (!token) {
+      state.loadingResults = false;
+      if (!state.active) paint();
+      return;
+    }
     state.loadingResults = true;
     state.error = null;
     if (!state.active) paint();
@@ -1218,7 +1248,31 @@ export function renderStudentPortal(root, ctx) {
       });
 
       let mainArea = '';
-      if (isExams) {
+      if (!token) {
+        mainArea = `
+          <section class="card card-pad stack-sm" style="max-width:520px;">
+            <div>
+              <h2 style="font-size:17px;">Connect Exam Engine (Apps Script)</h2>
+              <p class="text-sm text-muted mt-1">
+                You are signed in via Firebase${contactEmail ? ` (<span class="mono">${esc(contactEmail)}</span>)` : ''}. Enter your student password once to unlock live examinations and score receipts.
+              </p>
+            </div>
+            ${state.bridgeError ? bannerHtml('error', esc(state.bridgeError)) : ''}
+            <form id="stu-bridge-form" class="stack-sm">
+              <div>
+                <label class="field-label" for="stu-bridge-pw">Student Password (Roll ${esc(student.rollNumber)})</label>
+                <input class="input" id="stu-bridge-pw" name="password" type="password" autocomplete="current-password" required placeholder="Enter your student password" />
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-muted">Encrypted on this session only</span>
+                <button type="submit" class="btn btn-primary btn-xs" ${state.bridgeBusy ? 'disabled' : ''}>
+                  ${state.bridgeBusy ? 'Connecting…' : 'Connect Exam Engine'}
+                </button>
+              </div>
+            </form>
+          </section>
+        `;
+      } else if (isExams) {
         if (state.loadingExams) mainArea = loadingRowsHtml(4);
         else if (state.exams.length === 0) {
           mainArea = emptyStateHtml(
@@ -1301,6 +1355,7 @@ export function renderStudentPortal(root, ctx) {
 
     const psNav = getPortalSettings();
     const maxEmails = getMaxLinkedEmails();
+    const emailCount = Math.max(state.linkedEmails.length, getLinkedEmails(student.rollNumber).length);
     root.innerHTML = `
       <div class="portal-shell">
         <header class="topbar">
@@ -1312,7 +1367,7 @@ export function renderStudentPortal(root, ctx) {
             </nav>
             <div class="flex items-center gap-2">
               <button type="button" class="btn btn-secondary btn-xs" id="btn-stu-emails" title="Manage linked Gmail accounts">
-                Gmails (${getLinkedEmails(student.rollNumber).length}/${maxEmails})
+                Gmails (${emailCount}/${maxEmails})
               </button>
               ${utilityTogglesHtml()}
               <button type="button" class="btn btn-ghost btn-xs" id="btn-logout">${ICONS.logout('icon-sm')} Sign Out</button>
@@ -1327,6 +1382,34 @@ export function renderStudentPortal(root, ctx) {
     if (state.receipt) animateReceiptRing();
     root.querySelector('#btn-logout')?.addEventListener('click', () => void ctx.logout());
     root.querySelector('#btn-stu-emails')?.addEventListener('click', () => openMyEmailsModal());
+    root.querySelector('#stu-bridge-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pw = String(new FormData(e.target).get('password') || '');
+      if (!pw) return;
+      state.bridgeBusy = true;
+      state.bridgeError = null;
+      paint();
+      try {
+        const res = await gasCall(
+          'auth/student/login',
+          { rollNumber: student.rollNumber, password: pw },
+          { skipAuthHandler: true },
+        );
+        if (psNav.allowCookieLogin && contactEmail && session.firebaseUid) {
+          await savePasswordCookieForEmail({
+            email: contactEmail,
+            uid: session.firebaseUid,
+            rollNumber: student.rollNumber,
+            password: pw,
+          });
+        }
+        ctx.attachGasToken(res.data.token, res.data.expiresAt);
+      } catch (err) {
+        state.bridgeBusy = false;
+        state.bridgeError = err instanceof Error ? err.message : 'Could not connect to Apps Script exam engine.';
+        paint();
+      }
+    });
     root.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.receipt = null;
@@ -1389,7 +1472,19 @@ export function renderStudentPortal(root, ctx) {
     const ps = getPortalSettings();
     const maxEmails = getMaxLinkedEmails();
     const renderInner = async (mRoot, close, msg = null) => {
-      const list = getLinkedEmails(student.rollNumber);
+      let fsStu = null;
+      try {
+        fsStu = await findStudentByRoll(student.rollNumber);
+      } catch {
+        fsStu = null;
+      }
+      const list = fsStu && Array.isArray(fsStu.linkedEmails)
+        ? fsStu.linkedEmails
+        : state.linkedEmails.length
+          ? state.linkedEmails
+          : getLinkedEmails(student.rollNumber);
+      state.linkedEmails = list;
+
       const cookieFlags = await Promise.all(list.map((e) => hasPasswordCookieForEmail(e.email)));
       const full = list.length >= maxEmails;
       const body = mRoot.querySelector('#stu-emails-body');
@@ -1410,7 +1505,7 @@ export function renderStudentPortal(root, ctx) {
                       <div class="flex-1 min-w-0">
                         <div class="mono text-xs fw-600 truncate">${esc(entry.email)}</div>
                         <div class="text-xs text-muted mt-1">
-                          ${entry.verified ? '<span class="st-ok fw-500">Verified</span>' : 'Pending verification'}
+                          ${entry.verified ? '<span class="st-ok fw-500">Verified</span>' : 'Pre-linked'}
                           ${cookieFlags[idx] ? ' · One-tap cookie saved' : ''}
                           ${entry.email === contactEmail ? ' · Active session' : ''}
                         </div>
@@ -1449,9 +1544,29 @@ export function renderStudentPortal(root, ctx) {
       });
       body.querySelectorAll('[data-stu-rm-email]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          await unlinkEmailFromStudent(student.rollNumber, btn.dataset.stuRmEmail);
+          const targetEmail = btn.dataset.stuRmEmail;
+          try {
+            const fsRes = await unlinkStudentEmail(
+              { studentId: student.studentId, rollNumber: student.rollNumber, email: targetEmail },
+              { type: 'student', id: student.studentId, uid: session.firebaseUid, email: contactEmail },
+            );
+            if (fsRes?.emails) state.linkedEmails = fsRes.emails;
+          } catch (err) {
+            const msg = String(err?.message || '').toLowerCase();
+            const softDbErr =
+              msg.includes('does not exist') ||
+              msg.includes('not-found') ||
+              msg.includes('permission-denied') ||
+              msg.includes('unavailable');
+            if (!softDbErr) {
+              await renderInner(mRoot, close, { type: 'error', text: err instanceof Error ? err.message : 'Failed to unlink email.' });
+              return;
+            }
+          }
+          const localUnlink = await unlinkEmailFromStudent(student.rollNumber, targetEmail);
+          if (localUnlink?.emails) state.linkedEmails = localUnlink.emails;
           paint();
-          await renderInner(mRoot, close, { type: 'info', text: `Unlinked ${btn.dataset.stuRmEmail} and cleared its cookie.` });
+          await renderInner(mRoot, close, { type: 'info', text: `Unlinked ${targetEmail} from your account and cleared its cookie.` });
         });
       });
       body.querySelector('#btn-stu-link-google')?.addEventListener('click', async (ev) => {
@@ -1459,15 +1574,55 @@ export function renderStudentPortal(root, ctx) {
         ev.currentTarget.disabled = true;
         try {
           const gUser = await signInWithGoogleEmail();
-          const res = linkEmailToStudent(student.rollNumber, gUser.email, {
+          if (token) {
+            await gasCall(
+              'auth/google/verify',
+              { email: gUser.email, displayName: gUser.displayName || '' },
+              { token, skipAuthHandler: true },
+            );
+          }
+
+          let fsLinked = false;
+          try {
+            const fsRes = await linkStudentEmail(
+              {
+                studentId: student.studentId,
+                rollNumber: student.rollNumber,
+                email: gUser.email,
+                displayName: gUser.displayName,
+                verified: true,
+                addedBy: 'student',
+                uid: gUser.uid,
+              },
+              { type: 'student', id: student.studentId, uid: session.firebaseUid || gUser.uid, email: gUser.email },
+            );
+            if (!fsRes.ok) {
+              await renderInner(mRoot, close, { type: 'error', text: fsRes.error });
+              return;
+            }
+            state.linkedEmails = fsRes.emails || state.linkedEmails;
+            fsLinked = true;
+          } catch (fsErr) {
+            const fsMsg = String(fsErr?.message || '').toLowerCase();
+            if (fsMsg.includes('already linked') || fsMsg.includes('maximum of')) {
+              await renderInner(mRoot, close, { type: 'error', text: fsErr.message });
+              return;
+            }
+          }
+
+          const localRes = linkEmailToStudent(student.rollNumber, gUser.email, {
             displayName: gUser.displayName,
             addedBy: 'student',
             verified: true,
           });
-          if (!res.ok) {
-            await renderInner(mRoot, close, { type: 'error', text: res.error });
-            return;
+          if (!fsLinked) {
+            if (!localRes.ok) {
+              await renderInner(mRoot, close, { type: 'error', text: localRes.error });
+              return;
+            }
+            state.linkedEmails = localRes.emails || state.linkedEmails;
           }
+
           let savedCookie = false;
           if (pwVal && gUser.uid && ps.allowCookieLogin) {
             savedCookie = await savePasswordCookieForEmail({
@@ -1477,24 +1632,10 @@ export function renderStudentPortal(root, ctx) {
               password: pwVal,
             });
           }
-          let synced = false;
-          try {
-            await gasCall(
-              'auth/google/verify',
-              { email: gUser.email, displayName: gUser.displayName || '' },
-              { token, skipAuthHandler: true },
-            );
-            synced = true;
-          } catch (syncErr) {
-            if (syncErr?.code === 'EMAIL_IN_USE' || syncErr?.code === 'EMAIL_LIMIT_REACHED') {
-              await renderInner(mRoot, close, { type: 'error', text: syncErr.message });
-              return;
-            }
-          }
           paint();
           await renderInner(mRoot, close, {
             type: 'success',
-            text: `Linked ${gUser.email}${savedCookie ? ' and saved encrypted login cookie' : ''}${synced ? ' (synced globally)' : ''}.`,
+            text: `Linked ${gUser.email} to your account${savedCookie ? ' and saved encrypted login cookie' : ''}.`,
           });
         } catch (err) {
           await renderInner(mRoot, close, { type: 'error', text: describeGoogleAuthError(err) });
@@ -1504,7 +1645,7 @@ export function renderStudentPortal(root, ctx) {
 
     openModal({
       title: 'My Linked Gmail Accounts',
-      description: `Link up to ${maxEmails} Gmail IDs to sign in faster with Google.`,
+      description: `Link up to ${maxEmails} Gmail IDs in Firebase to sign in faster with Google.`,
       bodyHtml: `<div id="stu-emails-body"><p class="text-xs text-muted">Loading…</p></div>`,
       onMount(mRoot, close) {
         void renderInner(mRoot, close);
@@ -1513,8 +1654,11 @@ export function renderStudentPortal(root, ctx) {
   }
 
   paint();
-  void loadExams();
-  void loadResults();
+  void refreshLinkedEmailsFromFirestore();
+  if (token) {
+    void loadExams();
+    void loadResults();
+  }
 
   return () => {
     disposed = true;

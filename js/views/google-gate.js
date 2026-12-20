@@ -1,19 +1,16 @@
 /**
- * Mandatory Step 2 of 2: Google Sign-In verification gate shown immediately after
- * password login for both Students and Administrators before entering the portal.
- *
- * For Students: also links the verified Gmail address to the student's roll number
- * (up to CONFIG.MAX_LINKED_EMAILS = 6 Gmail accounts max) and saves an AES-256-GCM
- * encrypted password cookie bound to that verified Google UID so next time they can
- * sign in directly with Google.
+ * Step 2 of 2: Google Email Verification Gate (persisted in Firestore).
+ * Uses an isolated verifier Auth instance so verifying a contact Gmail
+ * preserves the user's primary Firebase Auth password session.
  */
 import { getPortalSettings } from '../config.js';
-import {
-  getEmailLimitStatus,
-  linkEmailToStudent,
-  savePasswordCookieForEmail,
-} from '../email-links.js';
+import { linkEmailToStudent, savePasswordCookieForEmail } from '../email-links.js';
 import { getTheme, saveUserContactEmail, toggleTheme } from '../extras.js';
+import {
+  linkStudentEmail,
+  recordAuthAudit,
+  updateAdminAccount,
+} from '../firebase-auth-db.js';
 import { gasCall } from '../gas-client.js';
 import { describeGoogleAuthError, signInWithGoogleEmail } from '../google-auth.js';
 import { ICONS } from '../icons.js';
@@ -31,8 +28,9 @@ export function renderGoogleGateView(root, ctx) {
   const session = ctx.session;
   const user = session.user || {};
   const isStudent = session.role === 'STUDENT';
-  const displayName = user.name || user.username || (isStudent ? user.rollNumber : 'User');
+  const displayName = user.name || user.displayName || user.username || (isStudent ? user.rollNumber : 'User');
   const identifier = isStudent ? user.rollNumber : user.username || user.adminId || '';
+  const linkedCount = Array.isArray(user.linkedEmails) ? user.linkedEmails.length : 0;
 
   const state = {
     busy: false,
@@ -42,7 +40,8 @@ export function renderGoogleGateView(root, ctx) {
   function paint() {
     const ps = getPortalSettings();
     const dark = getTheme() === 'dark';
-    const limit = isStudent ? getEmailLimitStatus(identifier) : null;
+    const maxEmails = ps.maxLinkedEmails || 6;
+
     root.innerHTML = `
       <div class="portal-shell">
         <header class="topbar">
@@ -63,13 +62,13 @@ export function renderGoogleGateView(root, ctx) {
           <section class="card card-pad google-gate-card stack">
             <div class="google-gate-step">
               <span class="brand-badge">Step 2 of 2 · Required</span>
-              <span class="text-xs text-muted">${isStudent ? `Linked: ${limit.count}/${limit.max} Gmails` : 'Admin Verification'}</span>
+              <span class="text-xs text-muted">${isStudent ? `Linked: ${linkedCount}/${maxEmails} Gmails` : 'Admin Verification'}</span>
             </div>
 
             <div>
-              <h1 style="font-size:22px;line-height:1.25;">Verify your Google contact email</h1>
+              <h1 style="font-size:22px;line-height:1.25;">Link your Gmail ID to continue</h1>
               <p class="text-sm text-muted mt-2" style="line-height:1.55;">
-                Password login succeeded. To continue to the ${isStudent ? 'Examinations portal' : 'Admin Console'}, you must sign in with a Google account to share your verified contact email ID${isStudent ? ` and link it for future Google Sign-In (up to ${limit.max} Gmail accounts per student)` : ''}.
+                Password login succeeded. Verify a Google account once to link your Gmail ID${isStudent ? ` — from your next sign-in onward, you can use either your Roll Number or this linked Gmail ID (up to ${maxEmails} per student)` : ''}.
               </p>
             </div>
 
@@ -91,7 +90,7 @@ export function renderGoogleGateView(root, ctx) {
             </button>
 
             <p class="text-xs text-muted" style="line-height:1.5;">
-              We only read your verified Google email address and display name for official contact and exam records, then sign out of Google immediately.${isStudent && ps.allowCookieLogin ? ' If remember-in-cookie was enabled on login, an encrypted credential copy is saved in a browser cookie for this Gmail.' : ''}
+              Your verified Gmail address is linked to your account for future sign-ins with Google or your linked email.${isStudent && ps.allowCookieLogin ? ' If enabled, an encrypted credential helper is saved in a browser cookie for instant one-tap sign-in.' : ''}
             </p>
 
             <div class="flex flex-wrap items-center justify-between gap-2 pt-2" style="border-top:1px solid var(--border);">
@@ -124,21 +123,72 @@ export function renderGoogleGateView(root, ctx) {
       paint();
       try {
         const { email, displayName: gName, uid } = await signInWithGoogleEmail();
+        let nextUser = user;
+        let gasUser = null;
+
+        // Enforce global uniqueness & persistence on Apps Script exam engine first when token is present
+        if (session.token) {
+          const gasRes = await gasCall(
+            'auth/google/verify',
+            { email, displayName: gName || '' },
+            { token: session.token, skipAuthHandler: true },
+          );
+          gasUser = gasRes?.data?.user || null;
+        }
 
         if (isStudent) {
-          const linkRes = linkEmailToStudent(identifier, email, {
+          let fsLinked = false;
+          try {
+            const linkRes = await linkStudentEmail(
+              {
+                studentId: user.studentId,
+                rollNumber: identifier,
+                email,
+                displayName: gName,
+                addedBy: 'google_signin',
+                verified: true,
+                uid,
+              },
+              { type: 'student', id: user.studentId, uid: session.firebaseUid, email },
+            );
+            if (!linkRes.ok) {
+              state.busy = false;
+              state.error = linkRes.error;
+              paint();
+              return;
+            }
+            nextUser = linkRes.student || user;
+            fsLinked = true;
+          } catch (fsErr) {
+            const fsMsg = String(fsErr?.message || '').toLowerCase();
+            if (fsMsg.includes('already linked') || fsMsg.includes('maximum of')) {
+              throw fsErr;
+            }
+            // If Firestore DB is not created yet, fall back cleanly to local + GAS verified persistence
+            console.warn('Firestore link fallback used:', fsErr?.message || fsErr);
+          }
+
+          const localRes = linkEmailToStudent(identifier, email, {
             displayName: gName,
             addedBy: 'google_signin',
             verified: true,
           });
-          if (!linkRes.ok) {
+          if (!localRes.ok && !fsLinked) {
             state.busy = false;
-            state.error = linkRes.error;
+            state.error = localRes.error;
             paint();
             return;
           }
+          if (!fsLinked) {
+            nextUser = {
+              ...(gasUser || user),
+              contactEmail: email,
+              linkedEmails: localRes.emails || user.linkedEmails || [],
+            };
+          }
+
           const pending = ctx.getPendingAuth?.();
-          if (pending?.password && pending?.rememberInCookie && getPortalSettings().allowCookieLogin && uid) {
+          if (pending?.password && pending?.rememberInCookie !== false && getPortalSettings().allowCookieLogin && uid) {
             await savePasswordCookieForEmail({
               email,
               uid,
@@ -147,28 +197,31 @@ export function renderGoogleGateView(root, ctx) {
             });
           }
           ctx.clearPendingAuth?.();
+        } else if (user.adminId) {
+          try {
+            nextUser = await updateAdminAccount(
+              { adminId: user.adminId, displayName: user.displayName, contactEmail: email },
+              { type: 'admin', id: user.adminId, uid: session.firebaseUid, email },
+            );
+          } catch (fsErr) {
+            if (!gasUser) throw fsErr;
+            nextUser = { ...user, ...gasUser, contactEmail: email };
+          }
         }
 
         const verifiedAt = new Date().toISOString();
         saveUserContactEmail(session.role, identifier, email, gName);
-        try {
-          await gasCall(
-            'auth/google/verify',
-            { email, displayName: gName || '' },
-            { token: session.token, skipAuthHandler: true },
-          );
-        } catch (syncErr) {
-          // If Code.gs v1.3.0 rejects a Gmail already linked to another student, surface it clearly.
-          if (syncErr?.code === 'EMAIL_IN_USE' || syncErr?.code === 'EMAIL_LIMIT_REACHED') {
-            state.busy = false;
-            state.error = syncErr.message;
-            paint();
-            return;
-          }
-          // Otherwise ignore UNKNOWN_ACTION on older v1.2.0 backends or transient sync hiccups.
-        }
+        void recordAuthAudit(
+          { type: session.type, id: user.studentId || user.adminId, uid: session.firebaseUid, email },
+          'auth.google.verify',
+          identifier,
+          'OK',
+          email,
+        );
+
         ctx.setSession({
           ...session,
+          user: nextUser,
           googleEmail: email,
           googleDisplayName: gName,
           googleVerifiedAt: verifiedAt,

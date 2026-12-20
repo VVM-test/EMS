@@ -1,8 +1,8 @@
 /**
  * Super Admin Portal & Security Controls
  * Central control panel to edit every client-side policy, branding label,
- * exam proctoring setting, linked Gmail directory, and device-local state.
- * Regular Admins see a read-only summary.
+ * exam proctoring setting, linked Gmail directory, and device-local state
+ * using Firebase Firestore as the source of truth.
  */
 import {
   getPortalSettings,
@@ -11,7 +11,6 @@ import {
 } from '../../config.js';
 import {
   clearAllPasswordCookiesOnDevice,
-  exportEmailDirectoryJson,
   hasPasswordCookieForEmail,
   importEmailDirectoryJson,
   listAllLinkedEmails,
@@ -22,6 +21,13 @@ import {
   clearAllLocalAttemptLocks,
   clearAllLocalIntegrity,
 } from '../../extras.js';
+import {
+  bulkImportStudentEmailsToFirestore,
+  listAllEmailLinksFromFirestore,
+  resetPortalSettingsInFirestore,
+  savePortalSettingsToFirestore,
+  unlinkStudentEmail,
+} from '../../firebase-auth-db.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, openModal, pageHeaderHtml } from '../../ui.js';
@@ -39,7 +45,8 @@ function downloadFile(filename, content, mime = 'application/json;charset=utf-8;
   URL.revokeObjectURL(url);
 }
 
-export function mountPortalControls(container, { token, isSuperAdmin, onSettingsChanged }) {
+export function mountPortalControls(container, { token, isSuperAdmin, currentAdminId, currentAdminUid, currentAdminEmail, onSettingsChanged }) {
+  const actor = { type: 'admin', id: currentAdminId, uid: currentAdminUid, email: currentAdminEmail };
   const s = {
     settings: getPortalSettings(),
     emails: listAllLinkedEmails(),
@@ -53,26 +60,33 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
   async function refreshEmails() {
     const map = new Map();
     listAllLinkedEmails().forEach((row) => {
-      map.set(`${row.rollNumber}||${row.email}`, { ...row, synced: false });
+      map.set(`STUDENT||${row.rollNumber}||${row.email}`, { ...row, ownerType: 'STUDENT', synced: false });
     });
     try {
-      const res = await gasCall('admin/students', { op: 'listEmails' }, { token, skipAuthHandler: true });
-      (res.data?.emails || []).forEach((row) => {
-        const key = `${row.rollNumber}||${row.email}`;
+      const fsRows = await listAllEmailLinksFromFirestore();
+      (fsRows || []).forEach((row) => {
+        const ownerKey = row.ownerType === 'ADMIN' ? row.username || row.ownerId : row.rollNumber;
+        const key = `${row.ownerType}||${ownerKey}||${row.email}`;
         map.set(key, {
-          rollNumber: row.rollNumber,
+          ownerType: row.ownerType || 'STUDENT',
+          ownerId: row.ownerId || '',
+          rollNumber: row.rollNumber || '',
+          username: row.username || '',
           email: row.email,
           verified: Boolean(row.verified),
-          addedBy: row.addedBy || 'server',
+          addedBy: row.addedBy || 'firebase',
           addedAt: row.addedAt || '',
           synced: true,
         });
       });
     } catch {
-      // Code.gs v1.2.0 or offline — keep local directory.
+      // keep local cache if Firestore read fails
     }
+
     s.emails = Array.from(map.values()).sort(
-      (a, b) => a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true }) || a.email.localeCompare(b.email),
+      (a, b) =>
+        (a.rollNumber || a.username).localeCompare(b.rollNumber || b.username, undefined, { numeric: true }) ||
+        a.email.localeCompare(b.email),
     );
     const pairs = await Promise.all(
       s.emails.map(async (row) => [row.email, await hasPasswordCookieForEmail(row.email)]),
@@ -81,22 +95,39 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
     paint();
   }
 
+  function exportDirectoryJson() {
+    const directory = {};
+    s.emails
+      .filter((row) => row.ownerType === 'STUDENT' && row.rollNumber)
+      .forEach((row) => {
+        if (!directory[row.rollNumber]) directory[row.rollNumber] = [];
+        directory[row.rollNumber].push({
+          email: row.email,
+          verified: Boolean(row.verified),
+          addedBy: row.addedBy || 'firebase',
+          addedAt: row.addedAt || '',
+        });
+      });
+    return JSON.stringify({ exportedAt: new Date().toISOString(), directory }, null, 2);
+  }
+
   function paint() {
     const dis = isSuperAdmin ? '' : 'disabled';
     const filteredEmails = s.emails.filter((row) => {
       if (!s.q.trim()) return true;
       const needle = s.q.trim().toLowerCase();
       return (
-        row.rollNumber.toLowerCase().includes(needle) ||
+        (row.rollNumber || '').toLowerCase().includes(needle) ||
+        (row.username || '').toLowerCase().includes(needle) ||
         row.email.toLowerCase().includes(needle) ||
-        row.addedBy.toLowerCase().includes(needle)
+        (row.addedBy || '').toLowerCase().includes(needle)
       );
     });
 
     const header = pageHeaderHtml({
       title: 'Portal & Security Controls',
       description: isSuperAdmin
-        ? 'Super Admin master panel — edit branding, proctoring rules, authentication policies, and the linked Gmail directory.'
+        ? 'Super Admin master panel — edit branding, proctoring rules, authentication policies, and the Firestore linked Gmail directory.'
         : 'Read-only overview of active portal and security policies. Only Super Admins can edit global settings.',
       actionsHtml: isSuperAdmin
         ? `<button type="button" class="btn btn-secondary btn-xs" id="pc-reset-defaults">${ICONS.refresh('icon-sm')} Reset Defaults</button>`
@@ -113,7 +144,7 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
           <section class="card card-pad stack-sm">
             <div>
               <h2 style="font-size:16px;">Branding &amp; Landing Page</h2>
-              <p class="text-xs text-muted mt-1">Updates titles, landing headline, and credits across the portal for all users when synced.</p>
+              <p class="text-xs text-muted mt-1">Updates titles, landing headline, and credits across the portal for all users via Firestore.</p>
             </div>
             <div>
               <label class="field-label-sm">Portal Name</label>
@@ -150,7 +181,7 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
           <section class="card card-pad stack-sm">
             <div>
               <h2 style="font-size:16px;">Exam Security &amp; Auth Policies</h2>
-              <p class="text-xs text-muted mt-1">Applied immediately on this browser to Student Login, Lobby, Exam Workspace, and Receipts.</p>
+              <p class="text-xs text-muted mt-1">Applied immediately and persisted globally in Firebase Firestore.</p>
             </div>
             <div class="grid-2">
               <div>
@@ -201,7 +232,7 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
           ${
             isSuperAdmin
               ? `<div class="flex flex-wrap items-center justify-between gap-2 pt-2">
-                  <span class="text-xs text-muted">Saves globally on Code.gs v1.3.0 (and immediately on this browser).</span>
+                  <span class="text-xs text-muted">Saves globally in Firebase Firestore across all devices.</span>
                   <button type="submit" class="btn btn-primary btn-xs" ${s.saving ? 'disabled' : ''}>${ICONS.save('icon-sm')} ${s.saving ? 'Saving…' : 'Save All Portal Controls'}</button>
                 </div>`
               : ''
@@ -215,7 +246,7 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 style="font-size:16px;">Global Linked Gmail Directory (${s.emails.length})</h2>
-            <p class="text-xs text-muted mt-1">All linked Gmail-to-Roll-Number mappings synced globally on <code>Code.gs v1.3.0</code> (plus any browser-only entries marked *).</p>
+            <p class="text-xs text-muted mt-1">All linked Google accounts synced in Firebase Firestore across student and administrator accounts.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <button type="button" class="btn btn-secondary btn-xs" id="pc-export-emails">${ICONS.download('icon-sm')} Export JSON</button>
@@ -228,26 +259,26 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
         </div>
         <div class="search-wrap" style="max-width:340px;">
           ${ICONS.search()}
-          <input type="search" class="input input-sm" id="pc-email-search" value="${esc(s.q)}" placeholder="Filter by roll number or Gmail…" />
+          <input type="search" class="input input-sm" id="pc-email-search" value="${esc(s.q)}" placeholder="Filter by roll number, username, or Gmail…" />
         </div>
         ${
           filteredEmails.length === 0
-            ? emptyStateHtml('No linked Gmail accounts found', 'Link emails via Student Login or Admin → Students → Emails.')
+            ? emptyStateHtml('No linked Gmail accounts found', 'Link emails via Student Login, Admin Accounts, or Admin → Students → Emails.')
             : `<div class="table-wrap"><div class="table-scroll"><table class="data-table compact">
-                <thead><tr><th>Roll Number</th><th>Gmail Address</th><th>Source</th><th>Cookie</th><th class="text-right">Action</th></tr></thead>
+                <thead><tr><th>Account</th><th>Gmail Address</th><th>Source</th><th>Cookie</th><th class="text-right">Action</th></tr></thead>
                 <tbody>
                   ${filteredEmails
                     .map(
                       (row) => `<tr>
-                        <td class="mono fw-600">${esc(row.rollNumber)}</td>
+                        <td class="mono fw-600">${esc(row.ownerType === 'ADMIN' ? `Admin: ${row.username || row.ownerId}` : row.rollNumber)}</td>
                         <td class="mono text-xs">${esc(row.email)}</td>
                         <td class="text-xs ${row.verified ? 'st-ok fw-500' : 'text-muted'}">${row.verified ? 'Google Verified' : esc(row.addedBy)}</td>
                         <td class="text-xs">${s.cookieMap[row.email] ? '<span class="st-ok fw-500">Saved</span>' : '<span class="text-muted">—</span>'}</td>
                         <td class="text-right">
                           ${
-                            isSuperAdmin
+                            isSuperAdmin && row.ownerType === 'STUDENT'
                               ? `<button type="button" class="btn-link err text-xs" data-pc-rm="${esc(row.rollNumber)}||${esc(row.email)}">Remove</button>`
-                              : '<span class="text-xs text-muted">Super Admin</span>'
+                              : `<span class="text-xs text-muted">${row.ownerType === 'ADMIN' ? 'Admin' : 'Super Admin'}</span>`
                           }
                         </td>
                       </tr>`,
@@ -284,7 +315,7 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
     });
 
     container.querySelector('#pc-export-emails')?.addEventListener('click', () => {
-      downloadFile('vvm_linked_gmails_backup.json', exportEmailDirectoryJson());
+      downloadFile('vvm_linked_gmails_backup.json', exportDirectoryJson());
       s.notice = 'Downloaded linked Gmail directory backup (JSON).';
       paint();
     });
@@ -317,13 +348,13 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
       s.saving = true;
       paint();
       try {
-        const res = await gasCall('admin/system', { op: 'update', portalSettings: next }, { token });
-        const synced = Boolean(res.data?.portalSettings);
-        s.notice = synced
-          ? 'Portal & security controls saved and synced across all devices.'
-          : 'Saved on this browser. Deploy Code.gs v1.3.0 to sync these settings globally across all devices.';
+        s.settings = await savePortalSettingsToFirestore(next, actor);
+        if (token) {
+          await gasCall('admin/system', { op: 'update', portalSettings: next }, { token, skipAuthHandler: true }).catch(() => {});
+        }
+        s.notice = 'Portal & security controls saved and synced globally via Firebase Firestore.';
       } catch (err) {
-        s.error = err instanceof Error ? `${err.message} (Saved locally on this browser.)` : 'Saved locally; server sync failed.';
+        s.error = err instanceof Error ? `${err.message} (Saved locally on this browser.)` : 'Saved locally; Firestore sync failed.';
       } finally {
         s.saving = false;
         onSettingsChanged?.();
@@ -337,13 +368,13 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
       s.saving = true;
       paint();
       try {
-        const res = await gasCall('admin/system', { op: 'update', resetPortalSettings: true }, { token });
-        const synced = Boolean(res.data?.portalSettings);
-        s.notice = synced
-          ? 'Restored default portal settings globally.'
-          : 'Restored defaults on this browser. Deploy Code.gs v1.3.0 to reset globally.';
+        s.settings = await resetPortalSettingsInFirestore(actor);
+        if (token) {
+          await gasCall('admin/system', { op: 'update', resetPortalSettings: true }, { token, skipAuthHandler: true }).catch(() => {});
+        }
+        s.notice = 'Restored default portal settings globally in Firebase Firestore.';
       } catch (err) {
-        s.error = err instanceof Error ? `${err.message} (Reset locally.)` : 'Reset locally; server sync failed.';
+        s.error = err instanceof Error ? `${err.message} (Reset locally.)` : 'Reset locally; Firestore sync failed.';
       } finally {
         s.saving = false;
         onSettingsChanged?.();
@@ -353,7 +384,7 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
 
     container.querySelector('#pc-import-emails')?.addEventListener('click', () => {
       openModal({
-        title: 'Import Linked Gmail Directory (JSON)',
+        title: 'Import Linked Gmail Directory (JSON → Firestore)',
         description: 'Merge a previously exported JSON backup of student Gmail mappings (respects max Gmail cap per student).',
         bodyHtml: `
           <div class="stack-sm">
@@ -405,12 +436,15 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
                 });
               }
               if (rows.length) {
-                const sRes = await gasCall('admin/students', { op: 'bulkImportEmails', rows: rows.slice(0, 500) }, { token, skipAuthHandler: true });
-                const sAdded = (sRes.data?.results || []).filter((r) => r.ok && !r.alreadyLinked).length;
-                syncedNote = ` (Synced ${sAdded} new to server.)`;
+                const fsRes = await bulkImportStudentEmailsToFirestore(rows.slice(0, 500), 'admin_json', actor);
+                const sAdded = fsRes.filter((r) => r.ok && !r.alreadyLinked).length;
+                syncedNote = ` (Synced ${sAdded} new in Firestore.)`;
+                if (token) {
+                  await gasCall('admin/students', { op: 'bulkImportEmails', rows: rows.slice(0, 500) }, { token, skipAuthHandler: true }).catch(() => {});
+                }
               }
-            } catch {
-              syncedNote = ' (Saved locally; deploy Code.gs v1.3.0 to sync globally.)';
+            } catch (err) {
+              syncedNote = ` (${err instanceof Error ? err.message : 'Firestore sync partial.'})`;
             }
             s.notice = `Merged linked Gmail directory: ${res.added} added, ${res.skipped} skipped.${syncedNote}`;
             close();
@@ -423,15 +457,12 @@ export function mountPortalControls(container, { token, isSuperAdmin, onSettings
     container.querySelectorAll('[data-pc-rm]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const [roll, email] = btn.dataset.pcRm.split('||');
+        await unlinkStudentEmail({ rollNumber: roll, email }, actor).catch(() => {});
         await unlinkEmailFromStudent(roll, email);
-        let syncedNote = '';
-        try {
-          await gasCall('admin/students', { op: 'unlinkEmail', rollNumber: roll, email }, { token, skipAuthHandler: true });
-          syncedNote = ' (synced globally)';
-        } catch {
-          // ignore on v1.2.0
+        if (token) {
+          await gasCall('admin/students', { op: 'unlinkEmail', rollNumber: roll, email }, { token, skipAuthHandler: true }).catch(() => {});
         }
-        s.notice = `Unlinked ${email} from Roll ${roll}${syncedNote}.`;
+        s.notice = `Unlinked ${email} from Roll ${roll} in Firestore.`;
         await refreshEmails();
       });
     });

@@ -1,5 +1,7 @@
 import { getPortalSettings } from '../../config.js';
 import { listAllLinkedEmails } from '../../email-links.js';
+import { getFirestoreConnectionStatus } from '../../firebase.js';
+import { getStudentCountsFromFirestore } from '../../firebase-auth-db.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, loadingRowsHtml, pageHeaderHtml } from '../../ui.js';
@@ -7,6 +9,7 @@ import { esc, formatIstDateTime, statusClass } from '../../utils.js';
 
 export function mountOverview(container, { token, isSuperAdmin, navigate }) {
   let data = null;
+  let fsCounts = null;
   let loading = true;
   let error = null;
 
@@ -15,8 +18,12 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
     error = null;
     paint();
     try {
-      const res = await gasCall('admin/dashboard', {}, { token });
-      data = res.data;
+      const [counts, gasRes] = await Promise.all([
+        getStudentCountsFromFirestore().catch(() => null),
+        token ? gasCall('admin/dashboard', {}, { token }) : Promise.resolve(null),
+      ]);
+      fsCounts = counts;
+      if (gasRes?.data) data = gasRes.data;
     } catch (err) {
       error = err instanceof Error ? err.message : 'Failed to load dashboard overview.';
     } finally {
@@ -27,11 +34,15 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
 
   function paint() {
     const ps = getPortalSettings();
-    const linkedEmailCount = listAllLinkedEmails().length;
+    const fbConn = getFirestoreConnectionStatus();
+    const linkedEmailCount = fsCounts?.linkedEmails ?? listAllLinkedEmails().length;
+    const activeStudents = fsCounts?.active ?? data?.totals?.activeStudents ?? 0;
+    const totalStudents = fsCounts?.total ?? data?.totals?.students ?? 0;
+
     const header = pageHeaderHtml({
       title: 'Overview',
       description: isSuperAdmin
-        ? 'Super Admin command center — full control over tests, schedules, students, emails, policies, and backups.'
+        ? 'Super Admin command center — Firebase accounts & policies paired with Apps Script exams and backups.'
         : 'Live operational totals, integration readiness, and recent audit activity.',
       actionsHtml: `<button type="button" class="btn btn-secondary btn-xs" id="ov-refresh">${ICONS.refresh(loading ? 'icon-sm spin' : 'icon-sm')} Refresh</button>`,
     });
@@ -58,21 +69,24 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
     `;
 
     let body = '';
-    if (loading && !data) body = loadingRowsHtml(6);
-    else if (data) {
+    if (loading && !data && !fsCounts) {
+      body = loadingRowsHtml(6);
+    } else {
       const metrics = [
-        { label: 'Active students', val: data.totals.activeStudents, sub: `${data.totals.students} total · ${linkedEmailCount} Gmails`, nav: 'students' },
-        { label: 'Total tests', val: data.totals.examinations, sub: `${data.totals.draftTests} drafts`, nav: 'tests' },
-        { label: 'Scheduled exams', val: data.totals.scheduledTests, sub: `${data.totals.completedExaminations} completed`, nav: 'schedules' },
-        { label: 'Submissions', val: data.totals.submissions, sub: `${data.totals.publishedTests} publications`, nav: 'results' },
+        { label: 'Active students (Firebase)', val: activeStudents, sub: `${totalStudents} total · ${linkedEmailCount} Gmails`, nav: 'students' },
+        { label: 'Total tests', val: data ? data.totals.examinations : '—', sub: data ? `${data.totals.draftTests} drafts` : 'Connect Exam Engine', nav: 'tests' },
+        { label: 'Scheduled exams', val: data ? data.totals.scheduledTests : '—', sub: data ? `${data.totals.completedExaminations} completed` : 'Connect Exam Engine', nav: 'schedules' },
+        { label: 'Submissions', val: data ? data.totals.submissions : '—', sub: data ? `${data.totals.publishedTests} publications` : 'Connect Exam Engine', nav: 'results' },
       ];
-      const discordList = [
-        data.integrations.discord.submission && 'Submissions',
-        data.integrations.discord.security && 'Security',
-        data.integrations.discord.system && 'System',
-      ]
-        .filter(Boolean)
-        .join(', ');
+      const discordList = data
+        ? [
+            data.integrations.discord.submission && 'Submissions',
+            data.integrations.discord.security && 'Security',
+            data.integrations.discord.system && 'System',
+          ]
+            .filter(Boolean)
+            .join(', ')
+        : '';
 
       body = `
         <div class="grid-4">
@@ -87,6 +101,8 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
             .join('')}
         </div>
 
+        ${!token ? bannerHtml('info', 'Signed in via Firebase Auth &amp; Firestore. Account management, linked Gmails, and Portal Controls are live — open any exam workspace tab when ready to connect the Apps Script exam engine.') : ''}
+
         <div class="grid-7-5 stack-sm" style="margin-top:0;">
           <section class="card" style="overflow:hidden;">
             <div class="card-header">
@@ -94,8 +110,8 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
               <button type="button" class="btn-link" data-nav="audit-logs">View all logs</button>
             </div>
             ${
-              data.recentActivity.length === 0
-                ? `<p class="text-sm text-muted" style="padding:28px 20px;">No audit entries recorded yet.</p>`
+              !data || data.recentActivity.length === 0
+                ? `<p class="text-sm text-muted" style="padding:28px 20px;">${token ? 'No audit entries recorded yet.' : 'Open Audit Logs to view Firebase authentication & account activity.'}</p>`
                 : `<div class="table-scroll"><table class="data-table compact">
                     <thead><tr><th>Action</th><th>Target</th><th>Outcome</th><th class="text-right">Time</th></tr></thead>
                     <tbody>
@@ -120,14 +136,15 @@ export function mountOverview(container, { token, isSuperAdmin, navigate }) {
               <button type="button" class="btn-link" data-nav="${isSuperAdmin ? 'portal-controls' : 'integrations'}">${isSuperAdmin ? 'Edit Controls' : 'Manage'}</button>
             </div>
             <dl class="kv-list">
-              <div class="kv-row"><dt class="text-muted">Google Drive store</dt><dd class="fw-600 ${data.integrations.drive.ok ? 'st-ok' : 'st-err'}">${data.integrations.drive.ok ? 'Connected' : 'Unreachable'}</dd></div>
-              <div class="kv-row"><dt class="text-muted">Google Sheets ledger</dt><dd class="fw-600 ${data.integrations.sheets.ok ? 'st-ok' : 'st-err'}">${data.integrations.sheets.ok ? 'Connected' : 'Unreachable'}</dd></div>
-              <div class="kv-row"><dt class="text-muted">GitHub publishing token</dt><dd class="fw-600 ${data.integrations.github.tokenConfigured ? 'st-ok' : 'st-warn'}">${data.integrations.github.tokenConfigured ? 'Configured' : 'Missing'}</dd></div>
-              <div class="kv-row"><dt class="text-muted">Discord webhooks</dt><dd class="text-xs text-muted">${esc(discordList || 'None configured')}</dd></div>
+              <div class="kv-row"><dt class="text-muted">Firebase Auth &amp; Firestore</dt><dd class="fw-600 ${fbConn.checked ? (fbConn.ok && !fbConn.rulesPending ? 'st-ok' : 'st-warn') : 'text-muted'}">${fbConn.checked ? (fbConn.ok ? (fbConn.rulesPending ? 'Connected (Publish Rules)' : 'Connected') : 'Offline') : 'Initializing'}</dd></div>
+              <div class="kv-row"><dt class="text-muted">Google Drive store</dt><dd class="fw-600 ${data ? (data.integrations.drive.ok ? 'st-ok' : 'st-err') : 'text-muted'}">${data ? (data.integrations.drive.ok ? 'Connected' : 'Unreachable') : 'Not connected'}</dd></div>
+              <div class="kv-row"><dt class="text-muted">Google Sheets ledger</dt><dd class="fw-600 ${data ? (data.integrations.sheets.ok ? 'st-ok' : 'st-err') : 'text-muted'}">${data ? (data.integrations.sheets.ok ? 'Connected' : 'Unreachable') : 'Not connected'}</dd></div>
+              <div class="kv-row"><dt class="text-muted">GitHub publishing token</dt><dd class="fw-600 ${data ? (data.integrations.github.tokenConfigured ? 'st-ok' : 'st-warn') : 'text-muted'}">${data ? (data.integrations.github.tokenConfigured ? 'Configured' : 'Missing') : 'Not connected'}</dd></div>
+              <div class="kv-row"><dt class="text-muted">Discord webhooks</dt><dd class="text-xs text-muted">${esc(discordList || (data ? 'None configured' : '—'))}</dd></div>
               <div class="kv-row"><dt class="text-muted">Max Sneak-Outs / Gmails</dt><dd class="mono text-xs fw-600">${ps.maxSneakOuts} switches · ${ps.maxLinkedEmails} Gmails</dd></div>
               <div class="kv-row"><dt class="text-muted">Google Gate / OS Gate</dt><dd class="mono text-xs">${ps.requireGoogleGate ? 'Google ON' : 'Google OFF'} · ${ps.enforceOsGate ? 'OS Strict' : 'Desktop OK'}</dd></div>
               <div class="kv-row"><dt class="text-muted">Cookie Login / No-Answers</dt><dd class="mono text-xs">${ps.allowCookieLogin ? 'Cookie ON' : 'Cookie OFF'} · ${ps.strictNoAnswers ? 'Hidden' : 'Shown'}</dd></div>
-              <div class="kv-row"><dt class="text-muted">Repository target</dt><dd class="mono text-xs">${esc(data.integrations.github.repo)} (${esc(data.integrations.github.branch)})</dd></div>
+              ${data ? `<div class="kv-row"><dt class="text-muted">Repository target</dt><dd class="mono text-xs">${esc(data.integrations.github.repo)} (${esc(data.integrations.github.branch)})</dd></div>` : ''}
             </dl>
           </section>
         </div>

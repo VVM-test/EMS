@@ -1,16 +1,21 @@
-import { CONFIG, getPortalSettings } from '../config.js';
+import { getPortalSettings } from '../config.js';
 import {
-  findRollByLinkedEmail,
-  linkEmailToStudent,
   loadPasswordCookieForEmail,
   removePasswordCookieForEmail,
   savePasswordCookieForEmail,
 } from '../email-links.js';
 import { getTheme, saveUserContactEmail, toggleTheme } from '../extras.js';
-import { gasCall, GasApiError } from '../gas-client.js';
-import { describeGoogleAuthError, signInWithGoogleEmail } from '../google-auth.js';
+import {
+  linkGoogleUserToStudent,
+  sendFirebasePasswordReset,
+  signInAdminWithPasswordFirebase,
+  signInStudentWithPasswordFirebase,
+  signInWithGoogleFirebase,
+} from '../firebase-auth-db.js';
+import { gasCall } from '../gas-client.js';
+import { describeGoogleAuthError } from '../google-auth.js';
 import { ICONS } from '../icons.js';
-import { bannerHtml } from '../ui.js';
+import { bannerHtml, openModal } from '../ui.js';
 import { esc } from '../utils.js';
 
 const GOOGLE_G_SVG = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
@@ -31,26 +36,56 @@ export function renderLoginView(root, ctx) {
     googleBusy: false,
     error: null,
     info: null,
-    pendingGoogle: null, // { email, displayName, uid, rollNumber }
+    pendingGoogle: null, // { email, displayName, uid, photoURL }
     checking: false,
   };
 
   function statusBlock() {
     const b = ctx.getBackend();
     if (!b.checked) return '';
-    if (b.reachable && b.configured === false) {
-      return bannerHtml(
-        'warning',
-        `Portal setup is incomplete. An administrator needs to run <span class="mono text-xs">setupEverything()</span> in Google Apps Script.`,
-        { title: 'Initial setup needed' },
-      );
-    }
-    if (!b.reachable) {
-      return bannerHtml('error', 'The examination service is temporarily unavailable. Please try again shortly.', {
-        title: 'Service unavailable',
-      });
-    }
-    return `<p class="flex items-center gap-2 text-xs text-muted">${ICONS.shieldCheck('st-ok')} Service online</p>`;
+    const fbOk = b.firebase?.ok;
+    const fbLine = fbOk
+      ? `<span class="inline-flex items-center gap-1">${ICONS.shieldCheck('st-ok')} Firebase Auth &amp; Accounts online</span>`
+      : `<span class="inline-flex items-center gap-1 st-warn">${ICONS.alertTriangle('icon-sm')} Firebase offline</span>`;
+    const gasLine = b.reachable
+      ? `<span class="inline-flex items-center gap-1">${ICONS.checkCircle('st-ok')} Exam Engine online</span>`
+      : `<span class="inline-flex items-center gap-1 text-muted">Exam Engine unavailable</span>`;
+
+    return `<p class="flex flex-wrap items-center gap-3 text-xs text-muted">${fbLine}<span>·</span>${gasLine}</p>`;
+  }
+
+  function openResetPasswordModal() {
+    openModal({
+      title: 'Reset Account Password',
+      description: 'Send a Firebase password reset email to an account registered with an email address.',
+      bodyHtml: `
+        <form id="fp-reset-form" class="stack-sm">
+          <div>
+            <label class="field-label" for="fp-email">Email Address</label>
+            <input class="input" id="fp-email" type="email" name="email" placeholder="user@gmail.com" required />
+          </div>
+          <div id="fp-msg"></div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-secondary" data-cancel>Cancel</button>
+            <button type="submit" class="btn btn-primary">Send Reset Email</button>
+          </div>
+        </form>
+      `,
+      onMount(mRoot, close) {
+        mRoot.querySelector('[data-cancel]')?.addEventListener('click', close);
+        mRoot.querySelector('#fp-reset-form')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const email = String(new FormData(e.target).get('email') || '').trim();
+          const msgEl = mRoot.querySelector('#fp-msg');
+          try {
+            await sendFirebasePasswordReset(email);
+            msgEl.innerHTML = bannerHtml('success', `Password reset link sent to <strong>${esc(email)}</strong>.`);
+          } catch (err) {
+            msgEl.innerHTML = bannerHtml('error', esc(describeGoogleAuthError(err)));
+          }
+        });
+      },
+    });
   }
 
   function paint() {
@@ -93,12 +128,12 @@ export function renderLoginView(root, ctx) {
                     <p class="text-sm text-muted mt-1">Take scheduled exams smoothly with automatic progress saving and instant score receipts.</p>
                   </div>
                   <div>
-                    <p class="text-sm fw-600">Easy Sign-In</p>
-                    <p class="text-sm text-muted mt-1">Access your account with your roll number or linked Google email on any supported device.</p>
+                    <p class="text-sm fw-600">Firebase Sign-In</p>
+                    <p class="text-sm text-muted mt-1">Access your account with Google Sign-In or your roll number across any supported device.</p>
                   </div>
                   <div>
                     <p class="text-sm fw-600">Guided Administration</p>
-                    <p class="text-sm text-muted mt-1">Dedicated workspace for teachers and school leaders to publish tests and review results.</p>
+                    <p class="text-sm text-muted mt-1">Dedicated workspace for teachers and school leaders to manage accounts, tests, and results.</p>
                   </div>
                 </div>
               </div>
@@ -115,7 +150,7 @@ export function renderLoginView(root, ctx) {
 
                 <div class="mt-6">
                   <h2 style="font-size:20px;font-weight:600;">${isStu ? 'Welcome back' : 'Administrator sign in'}</h2>
-                  <p class="text-sm text-muted mt-1">${isStu ? 'Enter your roll number and password, or continue with Google.' : 'Sign in with your school administrator account.'}</p>
+                  <p class="text-sm text-muted mt-1">${isStu ? 'Sign in with Google or enter your roll number and password.' : 'Sign in with your linked Google account or administrator credentials.'}</p>
                 </div>
 
                 <div class="mt-4 stack-xs">
@@ -124,13 +159,24 @@ export function renderLoginView(root, ctx) {
                   ${state.error ? bannerHtml('error', esc(state.error)) : ''}
                 </div>
 
-                <form id="login-form" class="mt-5 stack-sm" novalidate>
+                <div class="mt-5">
+                  <button type="button" class="btn btn-google btn-lg w-full" id="btn-login-google" ${state.submitting || state.googleBusy ? 'disabled' : ''}>
+                    ${state.googleBusy ? `${ICONS.refresh('icon-sm spin')} Signing in with Google…` : `${GOOGLE_G_SVG} Continue with Google`}
+                  </button>
+                </div>
+
+                <div class="divider-or"><span>or sign in with password</span></div>
+
+                <form id="login-form" class="stack-sm" novalidate>
                   <div>
-                    <label class="field-label" for="login-id">${isStu ? 'Roll Number' : 'Username'}</label>
-                    <input class="input" id="login-id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(state.identifier)}" placeholder="${isStu ? 'e.g. 10B01' : 'Enter your username'}" required />
+                    <label class="field-label" for="login-id">${isStu ? 'Roll Number or Linked Gmail' : 'Username or Email'}</label>
+                    <input class="input" id="login-id" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(state.identifier)}" placeholder="${isStu ? 'e.g. 10B01 or student@gmail.com' : 'Enter your username'}" required />
                   </div>
                   <div>
-                    <label class="field-label" for="login-pw">Password</label>
+                    <div class="flex items-center justify-between">
+                      <label class="field-label" for="login-pw">Password</label>
+                      <button type="button" class="btn-link muted text-xs" id="btn-forgot-pw">Forgot password?</button>
+                    </div>
                     <div class="password-wrap">
                       <input class="input" id="login-pw" type="${state.showPassword ? 'text' : 'password'}" autocomplete="current-password" value="${esc(state.password)}" placeholder="Enter your password" required />
                       <button type="button" class="password-toggle" id="pw-toggle" aria-label="${state.showPassword ? 'Hide password' : 'Show password'}">
@@ -142,7 +188,7 @@ export function renderLoginView(root, ctx) {
                     isStu && ps.allowCookieLogin
                       ? `<label class="remember-cookie-row">
                           <input type="checkbox" id="chk-remember-cookie" ${state.rememberCookie ? 'checked' : ''} />
-                          <span>Remember me for Google Sign-In on this device</span>
+                          <span>Remember encrypted exam-engine token helper on this device</span>
                         </label>`
                       : ''
                   }
@@ -152,23 +198,13 @@ export function renderLoginView(root, ctx) {
                   </button>
                 </form>
 
-                ${
-                  isStu && ps.allowCookieLogin
-                    ? `<div class="divider-or"><span>or</span></div>
-                       <button type="button" class="btn btn-google btn-lg w-full" id="btn-login-google" ${state.submitting || state.googleBusy ? 'disabled' : ''}>
-                         ${state.googleBusy ? `${ICONS.refresh('icon-sm spin')} Signing in with Google…` : `${GOOGLE_G_SVG} Sign in with Google`}
-                       </button>
-                       <p class="text-xs text-muted mt-3" style="line-height:1.5;">
-                         New here? Sign in with your roll number and password first, then link your Google account (up to ${ps.maxLinkedEmails} per student) for quicker access next time.
-                       </p>`
-                    : isStu
-                      ? `<p class="text-xs text-muted mt-5" style="line-height:1.55;">
-                           ${ps.requireGoogleGate ? 'After entering your password, you will confirm your Google email address before starting your exam.' : 'Sign in with your assigned roll number and password to view your assessments.'}
-                         </p>`
-                      : `<p class="text-xs text-muted mt-5" style="line-height:1.55;">
-                           ${ps.requireGoogleGate ? 'After password sign-in, confirm your Google email address to open the Admin Console.' : 'Authorized teachers and administrators can manage tests, schedules, and student records.'}
-                         </p>`
-                }
+                <p class="text-xs text-muted mt-4" style="line-height:1.5;">
+                  ${
+                    isStu
+                      ? `Students can link up to ${ps.maxLinkedEmails} Gmail accounts to their roll number in Firestore for instant Google Sign-In.`
+                      : 'Administrators and Super Admins can sign in directly with their linked Google email or username.'
+                  }
+                </p>
               </div>
             </div>
           </div>
@@ -177,7 +213,7 @@ export function renderLoginView(root, ctx) {
         <footer class="site-footer">
           <div class="site-footer-inner">
             <span>${esc(ps.institutionName)} (${esc(ps.institutionShort)}) · ${esc(ps.developedBy)}</span>
-            <span>Compatible with desktop, tablet, and mobile browsers</span>
+            <span>Powered by Firebase Auth &amp; Firestore</span>
           </div>
         </footer>
       </div>
@@ -213,6 +249,8 @@ export function renderLoginView(root, ctx) {
       paint();
     });
 
+    root.querySelector('#btn-forgot-pw')?.addEventListener('click', openResetPasswordModal);
+
     root.querySelector('#pw-toggle')?.addEventListener('click', () => {
       state.showPassword = !state.showPassword;
       paint();
@@ -228,105 +266,60 @@ export function renderLoginView(root, ctx) {
       state.rememberCookie = Boolean(e.target.checked);
     });
 
-    // Direct Student Sign in with Google (Linked Gmail + Encrypted Cookie Recall)
+    // Firebase Google Sign-In (Student & Admin)
     root.querySelector('#btn-login-google')?.addEventListener('click', async () => {
       state.error = null;
       state.info = null;
       state.googleBusy = true;
       paint();
       try {
-        const gUser = await signInWithGoogleEmail();
-        const linkedRoll = findRollByLinkedEmail(gUser.email);
-        const savedCred = await loadPasswordCookieForEmail({ email: gUser.email, uid: gUser.uid });
-
-        // Guard: if cookie belongs to a roll number that was reassigned/unlinked to a different student, ignore stale cookie
-        if (savedCred && (!linkedRoll || linkedRoll === savedCred.rollNumber)) {
-          try {
-            const res = await gasCall(
-              'auth/student/login',
-              { rollNumber: savedCred.rollNumber, password: savedCred.password },
-              { skipAuthHandler: true },
-            );
-            const verifiedRoll = res.data.user?.rollNumber || savedCred.rollNumber;
-            const linkRes = linkEmailToStudent(verifiedRoll, gUser.email, {
-              displayName: gUser.displayName,
-              addedBy: 'google_signin',
-              verified: true,
+        const res = await signInWithGoogleFirebase();
+        if (res.status === 'authenticated' && res.session) {
+          const sess = res.session;
+          // If student has a saved encrypted credential cookie for this Gmail, silently acquire GAS exam token
+          if (sess.role === 'STUDENT' && sess.googleEmail) {
+            saveUserContactEmail('STUDENT', sess.user.rollNumber, sess.googleEmail, sess.googleDisplayName);
+            const savedCred = await loadPasswordCookieForEmail({
+              email: sess.googleEmail,
+              uid: res.googleUser.uid,
             });
-            if (!linkRes.ok) {
-              state.googleBusy = false;
-              state.error = linkRes.error;
-              paint();
-              return;
+            if (savedCred && savedCred.rollNumber === sess.user.rollNumber) {
+              try {
+                const gasRes = await gasCall(
+                  'auth/student/login',
+                  { rollNumber: savedCred.rollNumber, password: savedCred.password },
+                  { skipAuthHandler: true },
+                );
+                sess.token = gasRes.data.token;
+                sess.expiresAt = gasRes.data.expiresAt;
+              } catch {
+                await removePasswordCookieForEmail(sess.googleEmail);
+              }
             }
-            saveUserContactEmail('STUDENT', verifiedRoll, gUser.email, gUser.displayName);
-            gasCall(
-              'auth/google/verify',
-              { email: gUser.email, displayName: gUser.displayName || '' },
-              { token: res.data.token, skipAuthHandler: true },
-            ).catch(() => {});
-            ctx.clearPendingAuth();
-            ctx.setSession({
-              token: res.data.token,
-              expiresAt: res.data.expiresAt,
-              type: 'student',
-              role: 'STUDENT',
-              user: res.data.user,
-              googleEmail: gUser.email,
-              googleDisplayName: gUser.displayName,
-              googleVerifiedAt: new Date().toISOString(),
-            });
-            return;
-          } catch (loginErr) {
-            if (loginErr instanceof GasApiError && (loginErr.isAuthError || loginErr.code === 'INVALID_CREDENTIALS')) {
-              await removePasswordCookieForEmail(gUser.email);
-              state.identifier = savedCred.rollNumber;
-              state.pendingGoogle = { ...gUser, rollNumber: savedCred.rollNumber };
-              state.googleBusy = false;
-              state.info = `Verified ${gUser.email}, but the saved password for Roll ${savedCred.rollNumber} is no longer valid (it may have been reset). Enter your current password once to sign in and update it.`;
-              paint();
-              return;
-            }
-            throw loginErr;
           }
-        }
-
-        let resolvedRoll = linkedRoll;
-        if (!resolvedRoll) {
-          try {
-            const lookup = await gasCall(
-              'auth/student/emailLookup',
-              { email: gUser.email },
-              { skipAuthHandler: true },
-            );
-            if (lookup.data?.found && lookup.data?.rollNumber) {
-              resolvedRoll = String(lookup.data.rollNumber).trim().toUpperCase();
-              linkEmailToStudent(resolvedRoll, gUser.email, {
-                displayName: gUser.displayName,
-                addedBy: 'server_lookup',
-                verified: true,
-              });
-            }
-          } catch {
-            // Older Code.gs v1.2.0 or offline lookup — fall through cleanly.
-          }
-        }
-
-        if (resolvedRoll) {
-          state.identifier = resolvedRoll;
-          state.pendingGoogle = { ...gUser, rollNumber: resolvedRoll };
-          state.googleBusy = false;
-          state.info = `Google account ${gUser.email} is linked to Roll ${resolvedRoll}. Enter your password once on this device to finish signing in and save it for one-tap Google Sign-In.`;
-          paint();
-          root.querySelector('#login-pw')?.focus();
+          ctx.clearPendingAuth();
+          ctx.setSession(sess);
           return;
         }
 
-        state.pendingGoogle = { ...gUser, rollNumber: null };
+        // Google account signed into Firebase, but needs Roll confirmation to finish linking
+        const gUser = res.googleUser;
+        state.pendingGoogle = gUser;
         state.googleBusy = false;
-        state.info = `${gUser.email} is not linked to any student Roll Number yet. Sign in with your Roll Number and Password above to link this Gmail (max ${ps.maxLinkedEmails} Gmail accounts per student).`;
-        paint();
-        root.querySelector('#login-id')?.focus();
+        if (state.mode === 'admin') {
+          state.info = `Signed in as ${gUser.email}, which is not yet assigned to an Administrator account. Sign in with your Admin username & password below, or ask a Super Admin to add ${gUser.email} to your Admin profile.`;
+          paint();
+          root.querySelector('#login-id')?.focus();
+        } else if (res.suggestedRollNumber) {
+          state.identifier = res.suggestedRollNumber;
+          state.info = `Signed in as ${gUser.email} (Roll ${res.suggestedRollNumber}). Enter your password once on this device to sign in and enable one-tap Google access.`;
+          paint();
+          root.querySelector('#login-pw')?.focus();
+        } else {
+          state.info = `Signed in as ${gUser.email}, which is not linked to a student Roll Number yet. Enter your Roll Number and Password below to link this Gmail ID.`;
+          paint();
+          root.querySelector('#login-id')?.focus();
+        }
       } catch (err) {
         state.googleBusy = false;
         state.error = describeGoogleAuthError(err);
@@ -334,6 +327,7 @@ export function renderLoginView(root, ctx) {
       }
     });
 
+    // Firebase Auth Password Sign-In (with automatic GAS migration if needed)
     root.querySelector('#login-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       state.error = null;
@@ -341,8 +335,8 @@ export function renderLoginView(root, ctx) {
       if (!state.identifier.trim() || !state.password) {
         state.error =
           state.mode === 'student'
-            ? 'Enter both your roll number and password.'
-            : 'Enter both your administrator username and password.';
+            ? 'Enter both your roll number (or email) and password.'
+            : 'Enter both your administrator username (or email) and password.';
         paint();
         return;
       }
@@ -351,86 +345,41 @@ export function renderLoginView(root, ctx) {
       paint();
       try {
         if (state.mode === 'student') {
-          const rollInput = state.identifier.trim();
-          const res = await gasCall(
-            'auth/student/login',
-            { rollNumber: rollInput, password: state.password },
-            { skipAuthHandler: true },
-          );
-          const verifiedRoll = res.data.user?.rollNumber || rollInput.toUpperCase();
-
-          // If the user already verified Google on this login screen, complete linking & cookie save immediately
-          if (state.pendingGoogle?.email && state.pendingGoogle?.uid) {
-            const linkRes = linkEmailToStudent(verifiedRoll, state.pendingGoogle.email, {
-              displayName: state.pendingGoogle.displayName,
-              addedBy: 'google_signin',
-              verified: true,
+          // If the user already signed in with Google on this screen and is now linking their Roll Number
+          if (state.pendingGoogle?.email && state.pendingGoogle?.uid && !state.identifier.includes('@')) {
+            const session = await linkGoogleUserToStudent({
+              rollNumber: state.identifier.trim(),
+              password: state.password,
+              googleUser: state.pendingGoogle,
             });
-            if (linkRes.ok) {
-              if (ps.allowCookieLogin && state.rememberCookie) {
-                await savePasswordCookieForEmail({
-                  email: state.pendingGoogle.email,
-                  uid: state.pendingGoogle.uid,
-                  rollNumber: verifiedRoll,
-                  password: state.password,
-                });
-              }
-              saveUserContactEmail('STUDENT', verifiedRoll, state.pendingGoogle.email, state.pendingGoogle.displayName);
-              gasCall(
-                'auth/google/verify',
-                { email: state.pendingGoogle.email, displayName: state.pendingGoogle.displayName || '' },
-                { token: res.data.token, skipAuthHandler: true },
-              ).catch(() => {});
-              ctx.clearPendingAuth();
-              ctx.setSession({
-                token: res.data.token,
-                expiresAt: res.data.expiresAt,
-                type: 'student',
-                role: 'STUDENT',
-                user: res.data.user,
-                googleEmail: state.pendingGoogle.email,
-                googleDisplayName: state.pendingGoogle.displayName,
-                googleVerifiedAt: new Date().toISOString(),
+            if (ps.allowCookieLogin && state.rememberCookie) {
+              await savePasswordCookieForEmail({
+                email: state.pendingGoogle.email,
+                uid: state.pendingGoogle.uid,
+                rollNumber: session.user.rollNumber,
+                password: state.password,
               });
-              return;
             }
-            // If linking failed (e.g. Gmail cap reached), still enter Step 2 gate with a clear message
-            state.info = linkRes.error;
+            saveUserContactEmail('STUDENT', session.user.rollNumber, state.pendingGoogle.email, state.pendingGoogle.displayName);
+            ctx.clearPendingAuth();
+            ctx.setSession(session);
+            return;
           }
 
+          const session = await signInStudentWithPasswordFirebase(state.identifier.trim(), state.password);
           ctx.setPendingAuth({
             password: state.password,
             rememberInCookie: ps.allowCookieLogin && state.rememberCookie,
           });
-          ctx.setSession({
-            token: res.data.token,
-            expiresAt: res.data.expiresAt,
-            type: 'student',
-            role: 'STUDENT',
-            user: res.data.user,
-          });
+          ctx.setSession(session);
         } else {
           ctx.clearPendingAuth();
-          const res = await gasCall(
-            'auth/admin/login',
-            { username: state.identifier.trim().toLowerCase(), password: state.password },
-            { skipAuthHandler: true },
-          );
-          ctx.setSession({
-            token: res.data.token,
-            expiresAt: res.data.expiresAt,
-            type: 'admin',
-            role: res.data.user.role,
-            user: res.data.user,
-          });
+          const session = await signInAdminWithPasswordFirebase(state.identifier.trim(), state.password);
+          ctx.setSession(session);
         }
       } catch (err) {
         state.submitting = false;
-        if (err instanceof GasApiError && err.code === 'NOT_CONFIGURED') {
-          state.error = `${err.message} Run setupEverything() in the Google Apps Script editor before signing in.`;
-        } else {
-          state.error = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
-        }
+        state.error = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
         paint();
       }
     });
@@ -438,7 +387,6 @@ export function renderLoginView(root, ctx) {
 
   paint();
 
-  // Refresh status box (or full view if server branding changed) when initial boot ping finishes
   return {
     updateStatus() {
       const box = root.querySelector('#backend-status-box');

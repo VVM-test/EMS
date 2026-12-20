@@ -1,6 +1,8 @@
 import { CONFIG, getPortalSettings } from '../config.js';
 import { getTheme, toggleTheme } from '../extras.js';
+import { gasCall } from '../gas-client.js';
 import { ICONS } from '../icons.js';
+import { bannerHtml } from '../ui.js';
 import { esc } from '../utils.js';
 import { mountAccounts } from './admin/accounts.js';
 import { mountAnalytics } from './admin/analytics.js';
@@ -47,6 +49,17 @@ const NAV_GROUPS = [
   },
 ];
 
+const GAS_ONLY_SECTIONS = new Set([
+  'tests',
+  'publishing',
+  'schedules',
+  'results',
+  'analytics',
+  'exports',
+  'integrations',
+  'backups',
+]);
+
 export function renderAdminPortal(root, ctx) {
   const admin = ctx.session.user;
   const token = ctx.session.token;
@@ -54,6 +67,8 @@ export function renderAdminPortal(root, ctx) {
 
   let section = 'overview';
   let mobileOpen = false;
+  let gasBridgeError = null;
+  let gasBridgeBusy = false;
 
   const allItems = NAV_GROUPS.flatMap((g) => g.items);
 
@@ -81,17 +96,79 @@ export function renderAdminPortal(root, ctx) {
       </nav>
       <div class="sidebar-foot">
         <div class="text-sm fw-600 truncate">${esc(admin.displayName)}</div>
-        <div class="text-xs text-muted">${esc(admin.username)} · ${isSuperAdmin ? 'Super Admin' : 'Admin'}</div>
+        <div class="text-xs text-muted">${esc(admin.username || admin.contactEmail)} · ${isSuperAdmin ? 'Super Admin' : 'Admin'}</div>
         <button type="button" class="btn btn-ghost w-full mt-3" data-logout>${ICONS.logout('icon-sm')} Sign Out</button>
       </div>
     `;
   }
 
+  function renderGasBridgeCard(container, label) {
+    container.innerHTML = `
+      <div class="stack" style="max-width:520px;">
+        <div>
+          <h1 style="font-size:22px;">${esc(label)}</h1>
+          <p class="text-sm text-muted mt-1">
+            You are signed in via Firebase${ctx.session.googleEmail ? ` (<span class="mono">${esc(ctx.session.googleEmail)}</span>)` : ''}. Sign in once with an Apps Script administrator credential to unlock Google Drive/Sheets exam operations.
+          </p>
+        </div>
+        ${gasBridgeError ? bannerHtml('error', esc(gasBridgeError)) : ''}
+        <form id="adm-gas-bridge-form" class="card card-pad stack-sm">
+          <div>
+            <label class="field-label" for="adm-gas-un">Apps Script Admin Username</label>
+            <input class="input" id="adm-gas-un" name="username" value="${esc(admin.username || '')}" autocomplete="username" required />
+          </div>
+          <div>
+            <label class="field-label" for="adm-gas-pw">Apps Script Admin Password</label>
+            <input class="input" id="adm-gas-pw" name="password" type="password" autocomplete="current-password" required />
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-1">
+            <span class="text-xs text-muted">Firebase manages accounts &amp; portal policies natively.</span>
+            <button type="submit" class="btn btn-primary btn-xs" ${gasBridgeBusy ? 'disabled' : ''}>
+              ${gasBridgeBusy ? 'Connecting…' : 'Connect Exam Engine'}
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+    container.querySelector('#adm-gas-bridge-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      gasBridgeBusy = true;
+      gasBridgeError = null;
+      renderGasBridgeCard(container, label);
+      try {
+        const res = await gasCall(
+          'auth/admin/login',
+          { username: String(fd.get('username') || '').trim(), password: String(fd.get('password') || '') },
+          { skipAuthHandler: true },
+        );
+        ctx.attachGasToken(res.data.token, res.data.expiresAt);
+      } catch (err) {
+        gasBridgeBusy = false;
+        gasBridgeError = err instanceof Error ? err.message : 'Apps Script sign-in failed.';
+        renderGasBridgeCard(container, label);
+      }
+    });
+  }
+
   function mountModule(container) {
+    const activeLabel = allItems.find((i) => i.id === section)?.label || 'Overview';
+    if (!token && GAS_ONLY_SECTIONS.has(section)) {
+      if (section === 'backups' && !isSuperAdmin) {
+        section = 'overview';
+      } else {
+        renderGasBridgeCard(container, activeLabel);
+        return;
+      }
+    }
+
     const props = {
       token,
       isSuperAdmin,
       currentAdminId: admin.adminId,
+      currentAdminUid: ctx.session.firebaseUid || admin.uid || '',
+      currentAdminEmail: ctx.session.googleEmail || admin.contactEmail || '',
+      currentUsername: admin.username || '',
       navigate,
       onSettingsChanged: () => paint(),
     };

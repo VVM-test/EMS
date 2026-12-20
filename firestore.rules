@@ -1,0 +1,378 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedEmail()
+        && request.auth.token.email == 'vishal@appmakers.work.gd';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasValidUserRecord() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountType == 'admin';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrappedSuperAdmin() ||
+        (hasValidUserRecord() &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['ADMIN', 'SUPER_ADMIN'])
+      );
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        isBootstrappedSuperAdmin() ||
+        (hasValidUserRecord() &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'SUPER_ADMIN')
+      );
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'role', 'accountType', 'accountId', 'active', 'sessionEpoch'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'role', 'accountType',
+          'accountId', 'rollNumber', 'username', 'active', 'sessionEpoch',
+          'authProvider', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.role in ['STUDENT', 'ADMIN', 'SUPER_ADMIN']
+        && data.accountType in ['student', 'admin']
+        && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
+        && (!('rollNumber' in data) || (data.rollNumber is string && data.rollNumber.size() <= 32))
+        && (!('username' in data) || (data.username is string && data.username.size() <= 60))
+        && data.active is bool
+        && data.sessionEpoch is int && data.sessionEpoch >= 0
+        && (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 32))
+        && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64));
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['studentId', 'rollNumber', 'name', 'active', 'sessionEpoch'])
+        && data.keys().hasOnly([
+          'studentId', 'rollNumber', 'name', 'active', 'contactEmail',
+          'linkedEmails', 'emailIndex', 'authEmail', 'uid', 'sessionEpoch',
+          'createdAt', 'updatedAt', 'lastLoginAt', 'createdBy', 'meta'
+        ])
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128
+        && data.rollNumber is string && data.rollNumber.size() >= 1 && data.rollNumber.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.active is bool
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160))
+        && (!('linkedEmails' in data) || (data.linkedEmails is list && data.linkedEmails.size() <= 10))
+        && (!('emailIndex' in data) || (data.emailIndex is list && data.emailIndex.size() <= 10 && (data.emailIndex.size() == 0 || data.emailIndex[0] is string)))
+        && (!('authEmail' in data) || (data.authEmail is string && data.authEmail.size() <= 160))
+        && (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() <= 128))
+        && data.sessionEpoch is int && data.sessionEpoch >= 0
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 80));
+    }
+
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['adminId', 'username', 'displayName', 'role', 'active', 'sessionEpoch'])
+        && data.keys().hasOnly([
+          'adminId', 'username', 'displayName', 'role', 'active', 'contactEmail',
+          'authEmail', 'uid', 'sessionEpoch', 'createdAt', 'updatedAt', 'lastLoginAt', 'createdBy'
+        ])
+        && data.adminId is string && data.adminId.size() >= 1 && data.adminId.size() <= 128
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 60
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.role in ['ADMIN', 'SUPER_ADMIN']
+        && data.active is bool
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160))
+        && (!('authEmail' in data) || (data.authEmail is string && data.authEmail.size() <= 160))
+        && (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() <= 128))
+        && data.sessionEpoch is int && data.sessionEpoch >= 0
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 80));
+    }
+
+    function isValidEmailLink(data) {
+      return data.keys().hasAll(['email', 'ownerType', 'ownerId', 'role', 'verified', 'updatedAt'])
+        && data.keys().hasOnly([
+          'email', 'ownerType', 'ownerId', 'rollNumber', 'username',
+          'role', 'displayName', 'verified', 'addedBy', 'uid', 'createdAt', 'updatedAt'
+        ])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.ownerType in ['STUDENT', 'ADMIN']
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && (!('rollNumber' in data) || (data.rollNumber is string && data.rollNumber.size() <= 32))
+        && (!('username' in data) || (data.username is string && data.username.size() <= 60))
+        && data.role in ['STUDENT', 'ADMIN', 'SUPER_ADMIN']
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && data.verified is bool
+        && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 80))
+        && (!('uid' in data) || (data.uid is string && data.uid.size() <= 128));
+    }
+
+    function isValidPortalSettings(data) {
+      return data.keys().hasAll(['appName', 'institutionName', 'maxSneakOuts', 'maxLinkedEmails', 'requireGoogleGate', 'updatedAt'])
+        && data.keys().hasOnly([
+          'appName', 'institutionName', 'institutionShort', 'subtitle', 'heroTitle',
+          'heroLead', 'developedBy', 'maxSneakOuts', 'maxLinkedEmails',
+          'enforceOsGate', 'requireGoogleGate', 'allowCookieLogin',
+          'shortcutBlocker', 'devtoolsHeuristic', 'strictNoAnswers',
+          'defaultStrategyNote', 'updatedAt', 'updatedBy'
+        ])
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 100
+        && data.institutionName is string && data.institutionName.size() >= 1 && data.institutionName.size() <= 140
+        && (!('institutionShort' in data) || (data.institutionShort is string && data.institutionShort.size() <= 24))
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 140))
+        && (!('heroTitle' in data) || (data.heroTitle is string && data.heroTitle.size() <= 160))
+        && (!('heroLead' in data) || (data.heroLead is string && data.heroLead.size() <= 500))
+        && (!('developedBy' in data) || (data.developedBy is string && data.developedBy.size() <= 140))
+        && data.maxSneakOuts is int && data.maxSneakOuts >= 1 && data.maxSneakOuts <= 20
+        && data.maxLinkedEmails is int && data.maxLinkedEmails >= 1 && data.maxLinkedEmails <= 10
+        && data.requireGoogleGate is bool
+        && (!('enforceOsGate' in data) || data.enforceOsGate is bool)
+        && (!('allowCookieLogin' in data) || data.allowCookieLogin is bool)
+        && (!('shortcutBlocker' in data) || data.shortcutBlocker is bool)
+        && (!('devtoolsHeuristic' in data) || data.devtoolsHeuristic is bool)
+        && (!('strictNoAnswers' in data) || data.strictNoAnswers is bool)
+        && (!('defaultStrategyNote' in data) || (data.defaultStrategyNote is string && data.defaultStrategyNote.size() <= 2000))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['timestamp', 'actorType', 'actorId', 'actorUid', 'action', 'outcome'])
+        && data.keys().hasOnly([
+          'timestamp', 'timestampIso', 'actorType', 'actorId',
+          'actorUid', 'actorEmail', 'action', 'target', 'outcome', 'detail'
+        ])
+        && data.timestamp == request.time
+        && (!('timestampIso' in data) || (data.timestampIso is string && data.timestampIso.size() <= 64))
+        && data.actorType is string && data.actorType.size() <= 24
+        && data.actorId is string && data.actorId.size() <= 80
+        && data.actorUid is string && data.actorUid.size() <= 128
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 160))
+        && data.action is string && data.action.size() <= 80
+        && (!('target' in data) || (data.target is string && data.target.size() <= 120))
+        && data.outcome is string && data.outcome.size() <= 24
+        && (!('detail' in data) || (data.detail is string && data.detail.size() <= 300));
+    }
+
+    function isStudentDocOwner(stuData) {
+      return isSignedIn() && (
+        stuData.uid == request.auth.uid ||
+        ('authEmail' in stuData && stuData.authEmail == request.auth.token.email) ||
+        (isVerifiedEmail() && (
+          stuData.contactEmail == request.auth.token.email ||
+          ('emailIndex' in stuData && request.auth.token.email in stuData.emailIndex)
+        ))
+      );
+    }
+
+    function isAdminDocSelf(admData) {
+      return isSignedIn() && (
+        admData.uid == request.auth.uid ||
+        ('authEmail' in admData && admData.authEmail == request.auth.token.email) ||
+        (isVerifiedEmail() && admData.contactEmail == request.auth.token.email)
+      );
+    }
+
+    // Startup Firestore connection check
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Global Portal & Auth Settings (public read for login screen, Super Admin write only)
+    match /portal_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create: if isValidId(settingId) && isSuperAdmin() && isValidPortalSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isSuperAdmin() && isValidPortalSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Firebase Auth UID -> Role & Account binding (Strict PII isolation, no self-assigned Admin roles)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (isOwner(uid)
+            && incoming().uid == request.auth.uid
+            && incoming().role == 'STUDENT'
+            && incoming().accountType == 'student'
+            && exists(/databases/$(database)/documents/students/$(incoming().accountId)))
+        );
+      allow update: if isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().uid == existing().uid
+        && (
+          isSuperAdmin() ||
+          (isOwner(uid)
+            && incoming().role == existing().role
+            && incoming().accountType == existing().accountType
+            && incoming().accountId == existing().accountId
+            && incoming().active == existing().active
+            && incoming().sessionEpoch == existing().sessionEpoch
+            && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'lastLoginAt', 'authProvider', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    function isStudentLinkOwner(ownerId) {
+      return isSignedIn()
+        && isValidId(ownerId)
+        && exists(/databases/$(database)/documents/students/$(ownerId))
+        && isStudentDocOwner(get(/databases/$(database)/documents/students/$(ownerId)).data);
+    }
+
+    // Student Accounts
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (isAdmin() || isStudentDocOwner(existing()));
+      allow list: if isAdmin() || isStudentDocOwner(resource.data);
+      allow create: if isValidId(studentId)
+        && isValidStudent(incoming())
+        && incoming().studentId == studentId
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isSignedIn()
+            && incoming().uid == request.auth.uid
+            && incoming().authEmail == request.auth.token.email
+            && incoming().active == true
+            && incoming().sessionEpoch == 0
+            && incoming().createdBy == 'gas_migration')
+        );
+      allow update: if isValidId(studentId)
+        && isValidStudent(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isStudentDocOwner(existing())
+            && incoming().rollNumber == existing().rollNumber
+            && incoming().name == existing().name
+            && incoming().active == existing().active
+            && incoming().sessionEpoch == existing().sessionEpoch
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid', 'contactEmail', 'linkedEmails', 'emailIndex', 'lastLoginAt', 'updatedAt'
+            ]))
+        );
+      allow delete: if false;
+    }
+
+    // Administrator Accounts
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || isAdminDocSelf(existing()));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId)
+        && isSuperAdmin()
+        && isValidAdmin(incoming())
+        && incoming().adminId == adminId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(adminId)
+        && isValidAdmin(incoming())
+        && incoming().adminId == existing().adminId
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (isAdminDocSelf(existing())
+            && existing().active == true
+            && incoming().username == existing().username
+            && incoming().role == existing().role
+            && incoming().active == existing().active
+            && incoming().sessionEpoch == existing().sessionEpoch
+            && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'contactEmail', 'lastLoginAt', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // SHA-256 keyed Email Links directory
+    match /email_links/{emailHash} {
+      allow get: if isValidId(emailHash) && (
+        isAdmin() ||
+        (isVerifiedEmail() && resource.data.email == request.auth.token.email) ||
+        (isSignedIn() && resource.data.uid == request.auth.uid) ||
+        (resource.data.ownerType == 'STUDENT' && isStudentLinkOwner(resource.data.ownerId))
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(emailHash)
+        && isValidEmailLink(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (isAdmin() && incoming().ownerType == 'STUDENT') ||
+          (incoming().ownerType == 'STUDENT'
+            && incoming().role == 'STUDENT'
+            && (
+              isStudentLinkOwner(incoming().ownerId) ||
+              (isVerifiedEmail()
+                && incoming().email == request.auth.token.email
+                && exists(/databases/$(database)/documents/students/$(incoming().ownerId)))
+            ))
+        );
+      allow update: if isValidId(emailHash)
+        && isValidEmailLink(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (isAdmin() && existing().ownerType == 'STUDENT' && incoming().ownerType == 'STUDENT') ||
+          (existing().ownerType == 'STUDENT'
+            && incoming().ownerType == 'STUDENT'
+            && incoming().ownerId == existing().ownerId
+            && incoming().role == 'STUDENT'
+            && (
+              isStudentLinkOwner(existing().ownerId) ||
+              (isVerifiedEmail() && incoming().email == request.auth.token.email)
+            ))
+        );
+      allow delete: if isValidId(emailHash) && (
+        isSuperAdmin() ||
+        (isAdmin() && existing().ownerType == 'STUDENT') ||
+        (existing().ownerType == 'STUDENT' && isStudentLinkOwner(existing().ownerId)) ||
+        (isVerifiedEmail() && existing().email == request.auth.token.email)
+      );
+    }
+
+    // Append-only Auth & Account Audit Logs
+    match /auth_audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isSuperAdmin() || (isAdmin() && existing().actorUid == request.auth.uid));
+      allow list: if isSuperAdmin() || (isAdmin() && resource.data.actorUid == request.auth.uid);
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

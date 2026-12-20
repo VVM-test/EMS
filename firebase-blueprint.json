@@ -1,0 +1,407 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Resolved Firebase Auth user binding to an authoritative Student or Admin account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["STUDENT", "ADMIN", "SUPER_ADMIN"]
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["student", "admin"]
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "rollNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sessionEpoch": {
+          "type": "number"
+        },
+        "authProvider": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "accountType", "accountId", "active", "sessionEpoch"]
+    },
+    "StudentAccount": {
+      "title": "StudentAccount",
+      "description": "Authoritative student roster account record and linked Gmail directory.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "rollNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "contactEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "linkedEmails": {
+          "type": "array",
+          "description": "Bounded up to maxLinkedEmails (max 10) linked Gmail objects."
+        },
+        "emailIndex": {
+          "type": "array",
+          "description": "Bounded array of up to 10 normalized linked email strings."
+        },
+        "authEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sessionEpoch": {
+          "type": "number"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["studentId", "rollNumber", "name", "active", "sessionEpoch", "createdAt", "updatedAt"]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Authoritative administrator and super-administrator account record.",
+      "type": "object",
+      "properties": {
+        "adminId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN", "SUPER_ADMIN"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "contactEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "authEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sessionEpoch": {
+          "type": "number"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["adminId", "username", "displayName", "role", "active", "sessionEpoch", "createdAt", "updatedAt"]
+    },
+    "EmailLink": {
+      "title": "EmailLink",
+      "description": "SHA-256 keyed lookup mapping a verified Google email address to a Student or Admin account.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "ownerType": {
+          "type": "string",
+          "enum": ["STUDENT", "ADMIN"]
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "rollNumber": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["STUDENT", "ADMIN", "SUPER_ADMIN"]
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "ownerType", "ownerId", "role", "verified", "updatedAt"]
+    },
+    "PortalSettings": {
+      "title": "PortalSettings",
+      "description": "Global portal branding, authentication policies, and exam proctoring settings.",
+      "type": "object",
+      "properties": {
+        "appName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "institutionName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "institutionShort": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "heroTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "heroLead": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "developedBy": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "maxSneakOuts": {
+          "type": "number"
+        },
+        "maxLinkedEmails": {
+          "type": "number"
+        },
+        "enforceOsGate": {
+          "type": "boolean"
+        },
+        "requireGoogleGate": {
+          "type": "boolean"
+        },
+        "allowCookieLogin": {
+          "type": "boolean"
+        },
+        "shortcutBlocker": {
+          "type": "boolean"
+        },
+        "devtoolsHeuristic": {
+          "type": "boolean"
+        },
+        "strictNoAnswers": {
+          "type": "boolean"
+        },
+        "defaultStrategyNote": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["appName", "institutionName", "maxSneakOuts", "maxLinkedEmails", "requireGoogleGate", "updatedAt"]
+    },
+    "AuthAuditLog": {
+      "title": "AuthAuditLog",
+      "description": "Append-only authentication and account administration audit trail.",
+      "type": "object",
+      "properties": {
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "timestampIso": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "actorType": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "actorId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "target": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "outcome": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "required": ["timestamp", "actorType", "actorId", "actorUid", "action", "outcome"]
+    },
+    "ConnectionProbe": {
+      "title": "ConnectionProbe",
+      "description": "Read-only probe path for verifying Firestore connectivity at startup.",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Firebase Auth UID to LMS account mapping."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentAccount" },
+      "description": "Student accounts, roll numbers, and linked Gmail directory."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminAccount" },
+      "description": "Administrator and Super Administrator accounts."
+    },
+    "/email_links/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailLink" },
+      "description": "SHA-256 keyed email-to-account mapping for Google Sign-In."
+    },
+    "/portal_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PortalSettings" },
+      "description": "Global portal branding, auth, and exam proctoring settings."
+    },
+    "/auth_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuthAuditLog" },
+      "description": "Append-only authentication and account administration audit records."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionProbe" },
+      "description": "Startup Firestore server connectivity check."
+    }
+  }
+}
