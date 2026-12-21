@@ -1,15 +1,20 @@
 /*************************************************
  * VVM ENTERPRISE LMS
- * COMPLETE GOOGLE APPS SCRIPT BACKEND  (single file: Code.gs — v1.2.0 Multi-Test Concurrent)
+ * COMPLETE GOOGLE APPS SCRIPT BACKEND  (single file: Code.gs — v1.4.0 Firebase + Multi-Test)
+ *
+ * 100% BACKWARDS-COMPATIBLE WITH v1.2.0 / v1.3.0:
+ *   - Uses the exact same Drive folder, JSON envelopes (schemaVersion: 1),
+ *     Script Properties, and first 19 columns of the Submissions sheet.
+ *   - Auto-appends new Submissions header columns without touching old rows.
+ *   - Integrates Firebase Auth ID token verification (`auth/firebase/exchange`)
+ *     and Firestore REST sync for `gen-lang-client-0117488054`, alongside
+ *     portalSettings, student linkedEmails, verified contactEmail, telemetry,
+ *     and extensions store.
  *
  * TRANSPORT (see section 03)
- *   POST  <GAS_API_URL>   Content-Type: text/plain;charset=utf-8   (a "simple" request: no CORS preflight)
- *         body = JSON  {"action":"auth/student/login","requestId":"<8-64 chars [A-Za-z0-9_-]>","token":"<session>","data":{...}}
- *   GET   <GAS_API_URL>?action=ping&requestId=<id>                 (connectivity probe)
- *   Reply = JSON  {"ok":true,"requestId":"..","serverTime":"ISO","data":{..}}
- *               | {"ok":false,"requestId":"..","serverTime":"ISO","error":{"code":"..","message":".."}}
- *   NOTE: Apps Script cannot set HTTP status codes or CORS headers. Browser behaviour
- *   (redirect to script.googleusercontent.com + CORS) MUST be verified after deployment.
+ *   POST  <GAS_API_URL>   Content-Type: text/plain;charset=utf-8   (no CORS preflight)
+ *         body = JSON  {"action":"auth/student/login","requestId":"<8-64 chars>","token":"<session>","data":{...}}
+ *   GET   <GAS_API_URL>?action=ping&requestId=<id>                 (connectivity + public portalSettings probe)
  *
  * SECRETS live only in Script Properties:
  *   GITHUB_TOKEN, DISCORD_SUBMISSION_WEBHOOK, DISCORD_SECURITY_WEBHOOK, DISCORD_SYSTEM_WEBHOOK
@@ -20,16 +25,19 @@
 /* 01. APPLICATION CONFIGURATION */
 const CFG = Object.freeze({
   APP_NAME: 'VVM Enterprise LMS',
-  VERSION: '1.2.1',
+  VERSION: '1.4.0',
   SCHEMA_VERSION: 1,
   TZ: 'Asia/Kolkata',
   IST_OFFSET: '+05:30',
+  FIREBASE_PROJECT_ID: 'gen-lang-client-0117488054',
+  FIREBASE_API_KEY: 'AIzaSyCkqC9IKaDXkM32NS9OgIVos5EXDdhwiW4',
+  FIREBASE_BOOTSTRAP_SUPER_ADMINS: ['vishal@appmakers.work.gd'],
   GITHUB_OWNER: 'VVM-test',
   GITHUB_REPO: 'DB-en',
   GITHUB_BRANCH: 'main',
   PAGES_BASE: 'https://vvm-test.github.io/DB-en/',
   FILES: ['questions.txt', 'answers.txt'],
-  PW_ITERATIONS: 500,            // HMAC-SHA256 chain; tuned for Apps Script speed (see deployment notes)
+  PW_ITERATIONS: 500,
   PW_MIN_LEN: 8,
   ADMIN_PW_MIN_LEN: 10,
   SESSION_TTL_STUDENT_S: 18000,  // CacheService hard maximum is 21600
@@ -38,6 +46,9 @@ const CFG = Object.freeze({
   LOGIN_LOCK_S: 600,
   MAX_BODY_CHARS: 1200000,
   MAX_TXT_CHARS: 400000,
+  MAX_META_CHARS: 8000,
+  MAX_SETTINGS_CHARS: 24000,
+  MAX_EXTENSION_CHARS: 60000,
   SUBMIT_GRACE_S: 90,
   LATE_ACCEPT_S: 600,
   PUBLISH_LEAD_MIN: 30,
@@ -45,7 +56,45 @@ const CFG = Object.freeze({
   IMPORT_CHUNK: 30,
   BACKUP_KEEP_AUTO: 30,
   QUEUE_MAX: 300,
-  PUBLICATION_HISTORY_MAX: 200
+  PUBLICATION_HISTORY_MAX: 200,
+  DEFAULT_MAX_SNEAK_OUTS: 3,
+  DEFAULT_MAX_LINKED_EMAILS: 6
+});
+
+/* Capability flags advertised on system/ping & admin/system so frontends adapt automatically */
+const CAPABILITIES = Object.freeze([
+  'firebaseAuth',
+  'firestoreSync',
+  'portalSettings',
+  'linkedEmails',
+  'googleVerify',
+  'emailLookup',
+  'submissionTelemetry',
+  'resultAnnotate',
+  'accountUpdate',
+  'testClone',
+  'scheduleFullEdit',
+  'customMeta',
+  'extensionsStore'
+]);
+
+const DEFAULT_PORTAL_SETTINGS = Object.freeze({
+  appName: 'VVM Enterprise LMS',
+  institutionName: 'Velammal Vidyalaya Mangadu',
+  institutionShort: 'VVMG',
+  subtitle: 'English Examination Portal',
+  developedBy: 'Indian Software Development Association',
+  heroTitle: 'A focused space for school examinations.',
+  heroLead: 'Sign in to take scheduled English assessments, track your scores, and stay updated with your teachers.',
+  maxSneakOuts: CFG.DEFAULT_MAX_SNEAK_OUTS,
+  maxLinkedEmails: CFG.DEFAULT_MAX_LINKED_EMAILS,
+  enforceOsGate: false,
+  requireGoogleGate: true,
+  allowCookieLogin: true,
+  shortcutBlocker: true,
+  devtoolsHeuristic: true,
+  strictNoAnswers: true,
+  defaultStrategyNote: ''
 });
 
 /* 02. CONSTANTS */
@@ -72,11 +121,14 @@ const ATTEMPT_TRANSITIONS = Object.freeze({
 });
 const SHEETS = Object.freeze({
   Submissions: {
-    headers: ['submissionId', 'attemptId', 'testId', 'publicationId', 'studentId', 'rollNumber', 'studentName',
+    // First 19 columns match v1.2.0 exactly; new telemetry columns append at the end automatically
+    headers: [
+      'submissionId', 'attemptId', 'testId', 'publicationId', 'studentId', 'rollNumber', 'studentName',
       'submittedAt', 'score', 'totalMarks', 'percentage', 'correctCount', 'incorrectCount', 'unansweredCount',
       'timeTaken', 'gradingSource', 'verificationStatus', 'submissionStatus', 'categoryBreakdown',
-      'sneakOuts', 'maxSneakOuts', 'autoSubmitReason'],
-    text: [1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 22]
+      'sneakOuts', 'maxSneakOuts', 'autoSubmitReason', 'contactEmail', 'device', 'networkJson', 'sneakLogJson'
+    ],
+    text: [1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 22, 23, 24, 25, 26]
   },
   Audit: {
     headers: ['timestamp', 'actorType', 'actorId', 'action', 'target', 'outcome', 'detail'],
@@ -84,19 +136,26 @@ const SHEETS = Object.freeze({
   }
 });
 const STORE_DEFAULTS = Object.freeze({
-  config: { githubOwner: CFG.GITHUB_OWNER, githubRepo: CFG.GITHUB_REPO, githubBranch: CFG.GITHUB_BRANCH,
+  config: {
+    githubOwner: CFG.GITHUB_OWNER, githubRepo: CFG.GITHUB_REPO, githubBranch: CFG.GITHUB_BRANCH,
     pagesBase: CFG.PAGES_BASE, publishLeadMin: CFG.PUBLISH_LEAD_MIN, notificationsEnabled: true,
     defaultInstructions: 'Read each question carefully. You have one attempt. The timer is controlled by the server.',
-    health: {} },
+    portalSettings: U_cloneSafe_(DEFAULT_PORTAL_SETTINGS),
+    resultNotes: {},
+    health: {}
+  },
   students: { students: [] },
   admins: { admins: [] },
   tests: { tests: [] },
   schedules: { schedules: [] },
   publications: { publications: [] },
   attempts: { attempts: [] },
-  notifications: { queue: [] }
+  notifications: { queue: [] },
+  extensions: { namespaces: {} }
 });
-const BACKUP_STORES = ['config', 'students', 'admins', 'tests', 'schedules', 'publications', 'attempts'];
+const BACKUP_STORES = ['config', 'students', 'admins', 'tests', 'schedules', 'publications', 'attempts', 'extensions'];
+
+function U_cloneSafe_(o) { return JSON.parse(JSON.stringify(o)); }
 
 class ApiError extends Error {
   constructor(code, message, status) {
@@ -107,7 +166,7 @@ class ApiError extends Error {
   }
 }
 
-/* 29. SECURITY UTILITIES (declared early; used everywhere) */
+/* 29. SECURITY UTILITIES */
 const U = {
   hex(bytes) { return bytes.map(function (b) { return ((b < 0 ? b + 256 : b)).toString(16).padStart(2, '0'); }).join(''); },
   sha256Hex(s) { return U.hex(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8)); },
@@ -127,12 +186,23 @@ const U = {
   },
   clone(o) { return JSON.parse(JSON.stringify(o)); },
   nowIso() { return new Date().toISOString(); },
+  normEmail(e) { return String(e || '').trim().toLowerCase(); },
+  isEmail(e) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(U.normEmail(e)) && U.normEmail(e).length <= 160; },
+  safeObject(val, maxChars, label) {
+    if (val === undefined || val === null) return null;
+    if (typeof val !== 'object' || Array.isArray(val)) throw new ApiError('BAD_INPUT', (label || 'meta') + ' must be a JSON object.');
+    const s = U.scrub(JSON.stringify(val));
+    if (s.length > (maxChars || CFG.MAX_META_CHARS)) throw new ApiError('BAD_INPUT', (label || 'meta') + ' exceeds max size (' + (maxChars || CFG.MAX_META_CHARS) + ' chars).');
+    const clean = JSON.parse(s);
+    delete clean.__proto__; delete clean.constructor; delete clean.prototype;
+    return clean;
+  },
   csvCell(v) {
     let s = (v === null || v === undefined) ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;           // spreadsheet formula-injection guard
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   },
-  scrub(s) {                                            // never let secrets reach logs / responses
+  scrub(s) {
     s = String(s === undefined ? '' : s);
     ['GITHUB_TOKEN', 'DISCORD_SUBMISSION_WEBHOOK', 'DISCORD_SECURITY_WEBHOOK', 'DISCORD_SYSTEM_WEBHOOK', 'PEPPER'].forEach(function (k) {
       const v = PropertiesService.getScriptProperties().getProperty(k);
@@ -207,6 +277,11 @@ const V = {
     if (!/^[A-Za-z0-9._-]+$/.test(s)) throw new ApiError('BAD_INPUT', 'rollNumber may contain letters, digits, . _ - only.');
     return s;
   },
+  email(v) {
+    const e = U.normEmail(v);
+    if (!U.isEmail(e)) throw new ApiError('BAD_INPUT', 'Please provide a valid email address.');
+    return e;
+  },
   password(v, min) {
     if (typeof v !== 'string' || v.length < (min || CFG.PW_MIN_LEN) || v.length > 128) throw new ApiError('WEAK_PASSWORD', 'Password must be ' + (min || CFG.PW_MIN_LEN) + '-128 characters.');
     return v;
@@ -214,6 +289,11 @@ const V = {
   username(v) {
     const s = V.str(String(v === undefined ? '' : v), 'username', 3, 32).toLowerCase();
     if (!/^[a-z0-9._-]+$/.test(s)) throw new ApiError('BAD_INPUT', 'username may contain a-z, 0-9, . _ - only.');
+    return s;
+  },
+  namespace(v) {
+    const s = V.str(String(v === undefined ? '' : v), 'namespace', 2, 48).toLowerCase();
+    if (!/^[a-z0-9._-]+$/.test(s)) throw new ApiError('BAD_INPUT', 'namespace may contain a-z, 0-9, . _ - only.');
     return s;
   },
   oneOf(v, list, name) {
@@ -281,7 +361,6 @@ const Store = {
     return env.data;
   },
   version(name) { return Store.readEnvelope(name).version; },
-  /** Run fn(data) under the script lock; fn mutates data in place and may return a value. Nothing is written if fn throws. */
   mutate(name, fn) {
     return Lock.run(function () {
       const f = Store.file(name + '.json', true, Store.seed(name));
@@ -297,7 +376,7 @@ const Store = {
       return result;
     });
   },
-  replace(name, env) {                 // used by restore only
+  replace(name, env) {
     return Lock.run(function () {
       Store.parse(JSON.stringify(env));
       const f = Store.file(name + '.json', true, Store.seed(name));
@@ -309,38 +388,76 @@ const Store = {
 };
 
 const Config = {
-  get() { return Object.assign({}, U.clone(STORE_DEFAULTS.config), Store.read('config')); },
+  get() {
+    const raw = Store.read('config');
+    const merged = Object.assign({}, U.clone(STORE_DEFAULTS.config), raw);
+    merged.portalSettings = Object.assign({}, U.clone(DEFAULT_PORTAL_SETTINGS), (raw && raw.portalSettings) || {});
+    merged.resultNotes = (raw && raw.resultNotes && typeof raw.resultNotes === 'object') ? raw.resultNotes : {};
+    return merged;
+  },
+  portalSettings() {
+    const ps = Config.get().portalSettings || {};
+    ps.maxSneakOuts = Math.min(20, Math.max(1, Number(ps.maxSneakOuts) || CFG.DEFAULT_MAX_SNEAK_OUTS));
+    ps.maxLinkedEmails = Math.min(10, Math.max(1, Number(ps.maxLinkedEmails) || CFG.DEFAULT_MAX_LINKED_EMAILS));
+    return ps;
+  },
   github() { const c = Config.get(); return { owner: c.githubOwner, repo: c.githubRepo, branch: c.githubBranch, pagesBase: c.pagesBase }; }
 };
 
-/* 22. GOOGLE SHEETS STORAGE */
+/* 22. GOOGLE SHEETS STORAGE  (auto-migrates new trailing columns seamlessly) */
 const Ledger = {
   ss() { return SpreadsheetApp.openById(Props.req('RESULTS_SHEET_ID')); },
+  ensureHeaders(sh, name) {
+    const def = SHEETS[name];
+    if (!def) return;
+    const lastCol = Math.max(0, sh.getLastColumn());
+    if (lastCol === 0) {
+      sh.getRange(1, 1, 1, def.headers.length).setValues([def.headers]).setFontWeight('bold');
+      sh.setFrozenRows(1);
+      def.text.forEach(function (c) { sh.getRange(2, c, Math.max(1, sh.getMaxRows() - 1), 1).setNumberFormat('@'); });
+      return;
+    }
+    const existing = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || '').trim(); });
+    const missing = def.headers.filter(function (h) { return existing.indexOf(h) < 0; });
+    if (missing.length > 0) {
+      const startCol = lastCol + 1;
+      sh.getRange(1, startCol, 1, missing.length).setValues([missing]).setFontWeight('bold');
+      missing.forEach(function (h, idx) {
+        const defIdx = def.headers.indexOf(h) + 1;
+        if (def.text.indexOf(defIdx) >= 0) {
+          sh.getRange(2, startCol + idx, Math.max(1, sh.getMaxRows() - 1), 1).setNumberFormat('@');
+        }
+      });
+    }
+  },
   sheet(name) {
     const ss = Ledger.ss();
     let sh = ss.getSheetByName(name);
-    const def = SHEETS[name];
     if (!sh) {
+      const def = SHEETS[name];
       sh = ss.insertSheet(name);
       sh.getRange(1, 1, 1, def.headers.length).setValues([def.headers]).setFontWeight('bold');
       sh.setFrozenRows(1);
       def.text.forEach(function (c) { sh.getRange(2, c, Math.max(1, sh.getMaxRows() - 1), 1).setNumberFormat('@'); });
-    } else if (def && sh.getLastColumn() < def.headers.length) {
-      const existing = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
-      def.headers.forEach(function (h, i) {
-        if (existing[i] !== h) sh.getRange(1, i + 1).setValue(h).setFontWeight('bold');
-      });
+    } else {
+      Ledger.ensureHeaders(sh, name);
     }
     return sh;
   },
+  sheetHeaders(sh, fallback) {
+    const lastCol = sh.getLastColumn();
+    if (lastCol < 1) return fallback;
+    return sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || '').trim(); });
+  },
   rows(name) {
-    const sh = Ledger.sheet(name || 'Submissions');
-    const headers = SHEETS[name || 'Submissions'].headers;
+    const nm = name || 'Submissions';
+    const sh = Ledger.sheet(nm);
+    const headers = Ledger.sheetHeaders(sh, SHEETS[nm].headers);
     const last = sh.getLastRow();
     if (last < 2) return [];
     return sh.getRange(2, 1, last - 1, headers.length).getValues().map(function (r) {
       const o = {};
-      headers.forEach(function (h, i) { o[h] = r[i]; });
+      headers.forEach(function (h, i) { if (h) o[h] = r[i]; });
       return o;
     });
   },
@@ -348,34 +465,48 @@ const Ledger = {
   findByAttempt(attemptId) {
     const sh = Ledger.sheet('Submissions');
     if (sh.getLastRow() < 2) return null;
-    const hit = sh.getRange(2, 2, sh.getLastRow() - 1, 1).createTextFinder(attemptId).matchEntireCell(true).findNext();
+    const headers = Ledger.sheetHeaders(sh, SHEETS.Submissions.headers);
+    const colIdx = Math.max(1, headers.indexOf('attemptId') + 1);
+    const hit = sh.getRange(2, colIdx, sh.getLastRow() - 1, 1).createTextFinder(attemptId).matchEntireCell(true).findNext();
     if (!hit) return null;
-    const headers = SHEETS.Submissions.headers;
     const vals = sh.getRange(hit.getRow(), 1, 1, headers.length).getValues()[0];
     const o = {};
-    headers.forEach(function (h, i) { o[h] = vals[i]; });
+    headers.forEach(function (h, i) { if (h) o[h] = vals[i]; });
     return o;
   },
-  append(rowObj) {                      // batched write of one or many rows
+  append(rowObj) {
     const list = Array.isArray(rowObj) ? rowObj : [rowObj];
-    const headers = SHEETS.Submissions.headers;
     const sh = Ledger.sheet('Submissions');
-    const values = list.map(function (o) { return headers.map(function (h) { return o[h] === undefined ? '' : o[h]; }); });
+    const headers = Ledger.sheetHeaders(sh, SHEETS.Submissions.headers);
+    const values = list.map(function (o) { return headers.map(function (h) { return o[h] === undefined || o[h] === null ? '' : o[h]; }); });
     sh.getRange(sh.getLastRow() + 1, 1, values.length, headers.length).setValues(values);
   },
-  normalise(r) {
+  normalise(r, notesMap) {
     let cats = {};
     try { cats = JSON.parse(r.categoryBreakdown || '{}'); } catch (e) { cats = {}; }
+    let network = null;
+    if (r.networkJson) { try { network = JSON.parse(r.networkJson); } catch (e) { network = null; } }
+    let sneakLog = [];
+    if (r.sneakLogJson) { try { const parsed = JSON.parse(r.sneakLogJson); sneakLog = Array.isArray(parsed) ? parsed : []; } catch (e) { sneakLog = []; } }
+    const hasSneak = r.sneakOuts !== '' && r.sneakOuts !== undefined && r.sneakOuts !== null;
+    const subId = String(r.submissionId);
+    const note = notesMap && notesMap[subId] ? notesMap[subId] : null;
     return {
-      submissionId: String(r.submissionId), attemptId: String(r.attemptId), testId: String(r.testId), publicationId: String(r.publicationId),
+      submissionId: subId, attemptId: String(r.attemptId), testId: String(r.testId), publicationId: String(r.publicationId),
       studentId: String(r.studentId), rollNumber: String(r.rollNumber), studentName: String(r.studentName), submittedAt: String(r.submittedAt),
       score: Number(r.score), totalMarks: Number(r.totalMarks), percentage: Number(r.percentage), correctCount: Number(r.correctCount),
       incorrectCount: Number(r.incorrectCount), unansweredCount: Number(r.unansweredCount), timeTaken: Number(r.timeTaken),
       gradingSource: String(r.gradingSource), verificationStatus: String(r.verificationStatus), submissionStatus: String(r.submissionStatus),
       categoryBreakdown: cats,
-      sneakOuts: (r.sneakOuts === '' || r.sneakOuts === undefined || r.sneakOuts === null) ? null : Number(r.sneakOuts),
-      maxSneakOuts: (r.maxSneakOuts === '' || r.maxSneakOuts === undefined || r.maxSneakOuts === null) ? 3 : Number(r.maxSneakOuts),
-      autoSubmitReason: r.autoSubmitReason ? String(r.autoSubmitReason) : 'MANUAL'
+      sneakOuts: hasSneak ? Number(r.sneakOuts) : null,
+      maxSneakOuts: (r.maxSneakOuts !== '' && r.maxSneakOuts !== undefined && r.maxSneakOuts !== null) ? Number(r.maxSneakOuts) : null,
+      autoSubmitReason: r.autoSubmitReason ? String(r.autoSubmitReason) : '',
+      contactEmail: r.contactEmail ? String(r.contactEmail) : '',
+      device: r.device ? String(r.device) : '',
+      network: network,
+      sneakLog: sneakLog,
+      adminNote: note ? note.text : '',
+      flaggedCleared: note ? Boolean(note.flaggedCleared) : false
     };
   }
 };
@@ -429,7 +560,7 @@ const Passwords = {
 const Rate = {
   hit(key, max, windowS) {
     const k = 'RL_' + key + '_' + Math.floor(Date.now() / (windowS * 1000));
-    const n = Number(Cache.get(k) || 0) + 1;       // approximate counter (CacheService is not atomic)
+    const n = Number(Cache.get(k) || 0) + 1;
     Cache.put(k, String(n), windowS + 5);
     if (n > max) throw new ApiError('RATE_LIMITED', 'Too many requests. Please slow down.', 429);
   }
@@ -446,7 +577,7 @@ const Throttle = {
 
 /* 08. SESSION MANAGEMENT */
 const Session = {
-  create(type, user, role) {
+  create(type, user) {
     const token = U.token();
     const ttl = type === 'student' ? CFG.SESSION_TTL_STUDENT_S : CFG.SESSION_TTL_ADMIN_S;
     const rec = { t: type, id: type === 'student' ? user.studentId : user.adminId, epoch: user.sessionEpoch || 0, exp: Date.now() + ttl * 1000 };
@@ -468,7 +599,7 @@ const Session = {
     if (!user || !user.active) throw new ApiError('SESSION_REVOKED', 'This account is no longer active.', 401);
     if ((user.sessionEpoch || 0) !== rec.epoch) throw new ApiError('SESSION_REVOKED', 'Your session was revoked. Please sign in again.', 401);
     return {
-      type: rec.t, id: rec.id, role: rec.t === 'student' ? ROLE.STUDENT : user.role,   // role is read from the server record, never from the client
+      type: rec.t, id: rec.id, role: rec.t === 'student' ? ROLE.STUDENT : user.role,
       name: rec.t === 'student' ? user.name : user.displayName, tokenHash: U.sha256Hex(token)
     };
   },
@@ -489,11 +620,142 @@ const Perm = {
   }
 };
 
+/* FIREBASE AUTH & FIRESTORE BRIDGE */
+const Firebase = {
+  projectId() { return Props.get('FIREBASE_PROJECT_ID') || CFG.FIREBASE_PROJECT_ID; },
+  apiKey() { return Props.get('FIREBASE_API_KEY') || CFG.FIREBASE_API_KEY; },
+  verifyIdToken(idToken) {
+    const tok = V.str(String(idToken || ''), 'idToken', 50, 8192);
+    const key = Firebase.apiKey();
+    if (!key) throw new ApiError('NOT_CONFIGURED', 'Firebase API key is not configured.', 503);
+    const url = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(key);
+    const r = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ idToken: tok }),
+      muteHttpExceptions: true
+    });
+    const code = r.getResponseCode();
+    let body = {};
+    try { body = JSON.parse(r.getContentText() || '{}'); } catch (e) { body = {}; }
+    if (code < 200 || code >= 300 || !Array.isArray(body.users) || !body.users[0]) {
+      const msg = (body.error && body.error.message) ? String(body.error.message) : ('HTTP ' + code);
+      throw new ApiError('FIREBASE_INVALID_TOKEN', 'Invalid or expired Firebase session (' + msg + ').', 401);
+    }
+    const u = body.users[0];
+    if (u.disabled) throw new ApiError('ACCOUNT_DISABLED', 'This Firebase user account is disabled.', 403);
+    return {
+      uid: String(u.localId || ''),
+      email: U.normEmail(u.email || ''),
+      emailVerified: Boolean(u.emailVerified),
+      displayName: String(u.displayName || '').trim(),
+      photoUrl: String(u.photoUrl || ''),
+      providerIds: Array.isArray(u.providerUserInfo) ? u.providerUserInfo.map(function (p) { return p.providerId; }) : []
+    };
+  },
+  decodeValue(val) {
+    if (!val || typeof val !== 'object') return null;
+    if ('stringValue' in val) return val.stringValue;
+    if ('booleanValue' in val) return Boolean(val.booleanValue);
+    if ('integerValue' in val) return Number(val.integerValue);
+    if ('doubleValue' in val) return Number(val.doubleValue);
+    if ('timestampValue' in val) return val.timestampValue;
+    if ('nullValue' in val) return null;
+    if ('arrayValue' in val) {
+      const arr = val.arrayValue && Array.isArray(val.arrayValue.values) ? val.arrayValue.values : [];
+      return arr.map(function (item) { return Firebase.decodeValue(item); });
+    }
+    if ('mapValue' in val) {
+      return Firebase.decodeFields((val.mapValue && val.mapValue.fields) || {});
+    }
+    return null;
+  },
+  decodeFields(fields) {
+    const out = {};
+    if (!fields || typeof fields !== 'object') return out;
+    Object.keys(fields).forEach(function (k) {
+      out[k] = Firebase.decodeValue(fields[k]);
+    });
+    return out;
+  },
+  firestoreDoc(col, docId, idToken) {
+    if (!col || !docId) return null;
+    const url = 'https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(Firebase.projectId()) +
+      '/databases/(default)/documents/' + encodeURIComponent(col) + '/' + encodeURIComponent(docId);
+    const opts = { method: 'get', muteHttpExceptions: true };
+    if (idToken) opts.headers = { Authorization: 'Bearer ' + idToken };
+    try {
+      const r = UrlFetchApp.fetch(url, opts);
+      if (r.getResponseCode() !== 200) return null;
+      const parsed = JSON.parse(r.getContentText() || '{}');
+      return Firebase.decodeFields(parsed.fields || {});
+    } catch (e) {
+      return null;
+    }
+  },
+  findFirestoreAccount(fbUser, idToken) {
+    if (!fbUser || !fbUser.uid) return null;
+    if (fbUser.email && fbUser.emailVerified) {
+      const link = Firebase.firestoreDoc('email_links', U.sha256Hex(fbUser.email), idToken);
+      if (link && link.ownerType === 'ADMIN' && link.ownerId) {
+        const adm = Firebase.firestoreDoc('admins', link.ownerId, idToken);
+        if (adm) return { type: 'admin', doc: adm };
+      }
+      if (link && link.ownerType === 'STUDENT' && link.ownerId) {
+        const stu = Firebase.firestoreDoc('students', link.ownerId, idToken);
+        if (stu) return { type: 'student', doc: stu };
+      }
+    }
+    const uDoc = Firebase.firestoreDoc('users', fbUser.uid, idToken);
+    if (uDoc && uDoc.accountType === 'admin' && uDoc.accountId) {
+      const adm2 = Firebase.firestoreDoc('admins', uDoc.accountId, idToken);
+      if (adm2) return { type: 'admin', doc: adm2 };
+    }
+    if (uDoc && uDoc.accountType === 'student' && uDoc.accountId) {
+      const stu2 = Firebase.firestoreDoc('students', uDoc.accountId, idToken);
+      if (stu2) return { type: 'student', doc: stu2 };
+    }
+    return null;
+  },
+  check() {
+    const pid = Firebase.projectId();
+    const key = Firebase.apiKey();
+    const res = { ok: false, projectId: pid, apiKeyConfigured: !!key, authOk: false, firestoreReachable: false, firestoreRulesPending: false, at: U.nowIso() };
+    if (!pid || !key) { res.error = 'Missing Firebase configuration.'; return res; }
+    try {
+      const ar = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=' + encodeURIComponent(key), {
+        method: 'post', contentType: 'application/json',
+        payload: JSON.stringify({ identifier: 'probe@example.com', continueUri: 'https://localhost' }),
+        muteHttpExceptions: true
+      });
+      res.authOk = ar.getResponseCode() === 200;
+    } catch (e) {
+      res.authError = U.scrub(e.message);
+    }
+    try {
+      const fr = UrlFetchApp.fetch('https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(pid) + '/databases/(default)/documents/test/connection', {
+        method: 'get', muteHttpExceptions: true
+      });
+      const code = fr.getResponseCode();
+      res.firestoreReachable = code === 200 || code === 404 || code === 403;
+      res.firestoreRulesPending = code === 403;
+    } catch (e) {
+      res.firestoreError = U.scrub(e.message);
+    }
+    res.ok = res.authOk && res.firestoreReachable;
+    return res;
+  }
+};
+
 /* 06. AUTHENTICATION */
 const Auth = {
   studentLogin(d) {
     const roll = V.roll(d.rollNumber);
     const pw = V.str(String(d.password === undefined ? '' : d.password), 'password', 1, 128);
+    let verifiedUid = '';
+    if (d.idToken) {
+      try { verifiedUid = Firebase.verifyIdToken(d.idToken).uid; } catch (e) { verifiedUid = ''; }
+    }
     Throttle.check('stu', roll);
     const s = Store.read('students').students.filter(function (x) { return x.rollNumber.toLowerCase() === roll.toLowerCase(); })[0];
     const dummy = { salt: 'x'.repeat(32), iter: CFG.PW_ITERATIONS, hash: 'x' };
@@ -505,17 +767,26 @@ const Auth = {
     }
     if (!s.active) throw new ApiError('ACCOUNT_DISABLED', 'This account has been deactivated. Please contact your teacher.', 403);
     Throttle.clear('stu', roll);
-    Store.mutate('students', function (data) {
+    const fresh = Store.mutate('students', function (data) {
       const x = data.students.filter(function (y) { return y.studentId === s.studentId; })[0];
-      if (x) x.lastLoginAt = U.nowIso();
+      if (x) {
+        x.lastLoginAt = U.nowIso();
+        if (verifiedUid) x.firebaseUid = verifiedUid;
+        return x;
+      }
+      return s;
     });
-    const ses = Session.create('student', s);
+    const ses = Session.create('student', fresh);
     Audit.log({ type: 'student', id: s.studentId }, 'auth.student.login', s.rollNumber, 'OK', '');
-    return { token: ses.token, expiresAt: ses.expiresAt, user: Students.publicView(s) };
+    return { token: ses.token, expiresAt: ses.expiresAt, user: Students.publicView(fresh) };
   },
   adminLogin(d) {
     const un = V.username(d.username);
     const pw = V.str(String(d.password === undefined ? '' : d.password), 'password', 1, 128);
+    let verifiedUid = '';
+    if (d.idToken) {
+      try { verifiedUid = Firebase.verifyIdToken(d.idToken).uid; } catch (e) { verifiedUid = ''; }
+    }
     Throttle.check('adm', un);
     const a = Store.read('admins').admins.filter(function (x) { return x.username === un; })[0];
     const dummy = { salt: 'x'.repeat(32), iter: CFG.PW_ITERATIONS, hash: 'x' };
@@ -528,10 +799,250 @@ const Auth = {
     }
     if (!a.active) throw new ApiError('ACCOUNT_DISABLED', 'This administrator account is deactivated.', 403);
     Throttle.clear('adm', un);
-    Store.mutate('admins', function (data) { const x = data.admins.filter(function (y) { return y.adminId === a.adminId; })[0]; if (x) x.lastLoginAt = U.nowIso(); });
-    const ses = Session.create('admin', a);
+    const fresh = Store.mutate('admins', function (data) {
+      const x = data.admins.filter(function (y) { return y.adminId === a.adminId; })[0];
+      if (x) {
+        x.lastLoginAt = U.nowIso();
+        if (verifiedUid) x.firebaseUid = verifiedUid;
+        return x;
+      }
+      return a;
+    });
+    const ses = Session.create('admin', fresh);
     Audit.log({ type: 'admin', id: a.adminId }, 'auth.admin.login', un, 'OK', '');
-    return { token: ses.token, expiresAt: ses.expiresAt, user: Accounts.publicView(a) };
+    return { token: ses.token, expiresAt: ses.expiresAt, user: Accounts.publicView(fresh) };
+  },
+  firebaseExchange(d) {
+    const fb = Firebase.verifyIdToken(d.idToken);
+    Throttle.check('fb', fb.uid);
+    const isSynthetic = /\.vvm-lms\.local$/i.test(fb.email);
+    const mode = String(d.mode || '').toLowerCase();
+    const isVerifiedRealEmail = Boolean(fb.email && fb.emailVerified && !isSynthetic);
+
+    // 1. Check Admin match (only verified real Google email or previously bound firebaseUid)
+    if (mode !== 'student') {
+      let matchedAdmin = Store.read('admins').admins.filter(function (a) {
+        if (a.firebaseUid && a.firebaseUid === fb.uid) return true;
+        return isVerifiedRealEmail && a.contactEmail && U.normEmail(a.contactEmail) === fb.email;
+      })[0] || null;
+
+      if (!matchedAdmin && isVerifiedRealEmail && CFG.FIREBASE_BOOTSTRAP_SUPER_ADMINS.indexOf(fb.email) >= 0) {
+        matchedAdmin = Store.mutate('admins', function (data) {
+          const existing = data.admins.filter(function (a) {
+            return U.normEmail(a.contactEmail) === fb.email || a.role === ROLE.SUPER_ADMIN;
+          })[0];
+          if (existing) {
+            if (!existing.contactEmail) existing.contactEmail = fb.email;
+            existing.firebaseUid = fb.uid;
+            return existing;
+          }
+          const baseUn = fb.email.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'superadmin';
+          const adm = {
+            adminId: U.shortId('ADM'),
+            username: baseUn,
+            displayName: fb.displayName || baseUn,
+            role: ROLE.SUPER_ADMIN,
+            active: true,
+            contactEmail: fb.email,
+            cred: Passwords.create(Passwords.generate() + Passwords.generate()),
+            firebaseUid: fb.uid,
+            sessionEpoch: 0,
+            createdAt: U.nowIso(),
+            createdBy: 'firebase_bootstrap'
+          };
+          data.admins.push(adm);
+          return adm;
+        });
+      }
+
+      if (!matchedAdmin && isVerifiedRealEmail) {
+        const fsAcc = Firebase.findFirestoreAccount(fb, d.idToken);
+        if (fsAcc && fsAcc.type === 'admin' && fsAcc.doc && fsAcc.doc.active !== false) {
+          const fd = fsAcc.doc;
+          matchedAdmin = Store.mutate('admins', function (data) {
+            const byId = data.admins.filter(function (a) { return a.adminId === fd.adminId || a.username === fd.username; })[0];
+            if (byId) {
+              if (!byId.contactEmail) byId.contactEmail = fb.email;
+              byId.firebaseUid = fb.uid;
+              return byId;
+            }
+            const createdAdm = {
+              adminId: fd.adminId || U.shortId('ADM'),
+              username: V.username(fd.username || fb.email.split('@')[0]),
+              displayName: String(fd.displayName || fd.username || fb.displayName || 'Admin').slice(0, 60),
+              role: fd.role === ROLE.SUPER_ADMIN ? ROLE.SUPER_ADMIN : ROLE.ADMIN,
+              active: fd.active !== false,
+              contactEmail: fb.email,
+              cred: Passwords.create(Passwords.generate() + Passwords.generate()),
+              firebaseUid: fb.uid,
+              sessionEpoch: 0,
+              createdAt: U.nowIso(),
+              createdBy: 'firestore_sync'
+            };
+            data.admins.push(createdAdm);
+            return createdAdm;
+          });
+        }
+      }
+
+      if (matchedAdmin) {
+        if (!matchedAdmin.active) throw new ApiError('ACCOUNT_DISABLED', 'This administrator account is deactivated.', 403);
+        Throttle.clear('fb', fb.uid);
+        const freshAdm = Store.mutate('admins', function (data) {
+          const x = data.admins.filter(function (y) { return y.adminId === matchedAdmin.adminId; })[0];
+          if (x) {
+            x.lastLoginAt = U.nowIso();
+            x.firebaseUid = fb.uid;
+            if (isVerifiedRealEmail && !x.contactEmail) x.contactEmail = fb.email;
+            return x;
+          }
+          return matchedAdmin;
+        });
+        const admSes = Session.create('admin', freshAdm);
+        Audit.log({ type: 'admin', id: freshAdm.adminId }, 'auth.firebase.exchange', freshAdm.username, 'OK', fb.email);
+        return { token: admSes.token, expiresAt: admSes.expiresAt, type: 'admin', role: freshAdm.role, user: Accounts.publicView(freshAdm), firebase: fb };
+      }
+      if (mode === 'admin') {
+        Throttle.fail('fb', fb.uid);
+        throw new ApiError('NOT_LINKED', 'This Firebase Google account is not linked to an active administrator account.', 401);
+      }
+    }
+
+    // 2. Check Student match (verified Google email OR previously bound firebaseUid; synthetic unverified accounts are never trusted without UID binding)
+    let matchedStu = Store.read('students').students.filter(function (s) {
+      if (s.firebaseUid && s.firebaseUid === fb.uid) return true;
+      if (!isVerifiedRealEmail) return false;
+      if (s.contactEmail && U.normEmail(s.contactEmail) === fb.email) return true;
+      return Array.isArray(s.linkedEmails) && s.linkedEmails.some(function (e) { return U.normEmail(e.email) === fb.email; });
+    })[0] || null;
+
+    if (!matchedStu && isVerifiedRealEmail) {
+      const fsStu = Firebase.findFirestoreAccount(fb, d.idToken);
+      if (fsStu && fsStu.type === 'student' && fsStu.doc && fsStu.doc.rollNumber) {
+        const fd = fsStu.doc;
+        matchedStu = Store.mutate('students', function (data) {
+          const byRoll = data.students.filter(function (s) {
+            return s.rollNumber.toLowerCase() === String(fd.rollNumber).trim().toLowerCase();
+          })[0];
+          if (byRoll) {
+            Students.linkEmailInData(data, byRoll, fb.email, { displayName: fb.displayName, addedBy: 'firestore_sync', verified: true });
+            byRoll.firebaseUid = fb.uid;
+            return byRoll;
+          }
+          const createdStu = {
+            studentId: fd.studentId || U.shortId('STU'),
+            rollNumber: V.roll(fd.rollNumber),
+            name: String(fd.name || fd.rollNumber).slice(0, 80),
+            active: fd.active !== false,
+            cred: Passwords.create(Passwords.generate() + Passwords.generate()),
+            firebaseUid: fb.uid,
+            sessionEpoch: 0,
+            createdAt: U.nowIso(),
+            createdBy: 'firestore_sync',
+            linkedEmails: [{ email: fb.email, displayName: fb.displayName || '', verified: true, addedBy: 'firestore_sync', addedAt: U.nowIso(), lastUsedAt: U.nowIso() }],
+            contactEmail: fb.email,
+            meta: fd.meta || null
+          };
+          data.students.push(createdStu);
+          return createdStu;
+        });
+      }
+    }
+
+    if (!matchedStu) {
+      Throttle.fail('fb', fb.uid);
+      throw new ApiError('NOT_LINKED', 'No active account is linked to this Firebase user yet.', 401);
+    }
+    if (!matchedStu.active) throw new ApiError('ACCOUNT_DISABLED', 'This account has been deactivated. Please contact your teacher.', 403);
+
+    Throttle.clear('fb', fb.uid);
+    const freshStu = Store.mutate('students', function (data) {
+      const x = data.students.filter(function (y) { return y.studentId === matchedStu.studentId; })[0];
+      if (x) {
+        x.lastLoginAt = U.nowIso();
+        x.firebaseUid = fb.uid;
+        if (isVerifiedRealEmail) {
+          Students.linkEmailInData(data, x, fb.email, { displayName: fb.displayName, addedBy: 'google_signin', verified: true });
+        }
+        return x;
+      }
+      return matchedStu;
+    });
+    const stuSes = Session.create('student', freshStu);
+    Audit.log({ type: 'student', id: freshStu.studentId }, 'auth.firebase.exchange', freshStu.rollNumber, 'OK', fb.email);
+    return { token: stuSes.token, expiresAt: stuSes.expiresAt, type: 'student', role: ROLE.STUDENT, user: Students.publicView(freshStu), firebase: fb };
+  },
+  verifyGoogle(ctx) {
+    let email = V.email(ctx.data.email);
+    let displayName = V.optStr(ctx.data.displayName, 'displayName', 120);
+    let verifiedUid = '';
+    if (ctx.data.idToken) {
+      const fb = Firebase.verifyIdToken(ctx.data.idToken);
+      if (fb.email && fb.emailVerified) {
+        email = fb.email;
+        if (!displayName && fb.displayName) displayName = fb.displayName;
+        verifiedUid = fb.uid;
+      }
+    }
+    const now = U.nowIso();
+    if (ctx.session.type === 'student') {
+      const maxEmails = Config.portalSettings().maxLinkedEmails;
+      const updated = Store.mutate('students', function (data) {
+        // Ensure no other student already owns this Gmail
+        const conflict = data.students.filter(function (s) {
+          if (s.studentId === ctx.session.id) return false;
+          return Array.isArray(s.linkedEmails) && s.linkedEmails.some(function (e) { return U.normEmail(e.email) === email; });
+        })[0];
+        if (conflict) throw new ApiError('EMAIL_IN_USE', 'This Google email is already linked to another student.', 409);
+        const me = data.students.filter(function (s) { return s.studentId === ctx.session.id; })[0];
+        if (!me) throw new ApiError('NOT_FOUND', 'Student not found.', 404);
+        me.contactEmail = email;
+        me.googleDisplayName = displayName || me.googleDisplayName || '';
+        me.googleVerifiedAt = now;
+        if (verifiedUid) me.firebaseUid = verifiedUid;
+        if (!Array.isArray(me.linkedEmails)) me.linkedEmails = [];
+        const existing = me.linkedEmails.filter(function (e) { return U.normEmail(e.email) === email; })[0];
+        if (existing) {
+          existing.verified = true;
+          existing.displayName = displayName || existing.displayName || '';
+          existing.lastUsedAt = now;
+        } else {
+          if (me.linkedEmails.length >= maxEmails) {
+            throw new ApiError('EMAIL_LIMIT_REACHED', 'Maximum of ' + maxEmails + ' Gmail accounts are already linked to this student.', 409);
+          }
+          me.linkedEmails.push({ email: email, displayName: displayName, verified: true, addedBy: 'google_signin', addedAt: now, lastUsedAt: now });
+        }
+        return me;
+      });
+      Audit.log(ctx.session, 'auth.google.verify', updated.rollNumber, 'OK', email);
+      return { email: email, verifiedAt: now, user: Students.publicView(updated) };
+    }
+    const updatedAdm = Store.mutate('admins', function (data) {
+      const me = data.admins.filter(function (a) { return a.adminId === ctx.session.id; })[0];
+      if (!me) throw new ApiError('NOT_FOUND', 'Administrator not found.', 404);
+      me.contactEmail = email;
+      me.googleDisplayName = displayName || me.googleDisplayName || '';
+      me.googleVerifiedAt = now;
+      if (verifiedUid) me.firebaseUid = verifiedUid;
+      return me;
+    });
+    Audit.log(ctx.session, 'auth.google.verify', updatedAdm.username, 'OK', email);
+    return { email: email, verifiedAt: now, user: Accounts.publicView(updatedAdm) };
+  },
+  emailLookup(d) {
+    const email = V.email(d.email);
+    const list = Store.read('students').students;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (!s.active) continue;
+      if (Array.isArray(s.linkedEmails) && s.linkedEmails.some(function (e) { return U.normEmail(e.email) === email; })) {
+        return { linked: true, rollNumber: s.rollNumber };
+      }
+      if (s.contactEmail && U.normEmail(s.contactEmail) === email) {
+        return { linked: true, rollNumber: s.rollNumber };
+      }
+    }
+    return { linked: false, rollNumber: null };
   },
   logout(ctx) { Session.destroy(ctx.token); Audit.log(ctx.session, 'auth.logout', ctx.session.id, 'OK', ''); return { loggedOut: true }; },
   session(ctx) { return { type: ctx.session.type, id: ctx.session.id, role: ctx.session.role, name: ctx.session.name }; }
@@ -540,11 +1051,68 @@ const Auth = {
 /* 10. STUDENT MANAGEMENT */
 const Students = {
   publicView(s) {
-    return { studentId: s.studentId, rollNumber: s.rollNumber, name: s.name, active: s.active, createdAt: s.createdAt, lastLoginAt: s.lastLoginAt || null };
+    const emails = Array.isArray(s.linkedEmails) ? s.linkedEmails.map(function (e) {
+      return {
+        email: U.normEmail(e.email),
+        displayName: e.displayName || '',
+        verified: Boolean(e.verified),
+        addedBy: e.addedBy || 'student',
+        addedAt: e.addedAt || '',
+        lastUsedAt: e.lastUsedAt || ''
+      };
+    }) : [];
+    const primary = s.contactEmail || (emails[0] ? emails[0].email : '');
+    return {
+      studentId: s.studentId, rollNumber: s.rollNumber, name: s.name, active: s.active,
+      createdAt: s.createdAt, lastLoginAt: s.lastLoginAt || null,
+      contactEmail: primary || '',
+      linkedEmails: emails,
+      meta: s.meta || null
+    };
   },
   find(id) { return Store.read('students').students.filter(function (s) { return s.studentId === id; })[0]; },
+  findByRef(data, ref) {
+    if (ref.studentId) return data.students.filter(function (s) { return s.studentId === ref.studentId; })[0];
+    if (ref.rollNumber) {
+      const r = String(ref.rollNumber).trim().toLowerCase();
+      return data.students.filter(function (s) { return s.rollNumber.toLowerCase() === r; })[0];
+    }
+    return null;
+  },
   validateRow(r) {
     return { rollNumber: V.roll(r.rollNumber), name: V.str(String(r.name === undefined ? '' : r.name), 'name', 1, 80), password: V.password(r.password, CFG.PW_MIN_LEN) };
+  },
+  linkEmailInData(data, target, email, opts) {
+    const maxEmails = Config.portalSettings().maxLinkedEmails;
+    const norm = V.email(email);
+    const conflict = data.students.filter(function (s) {
+      if (s.studentId === target.studentId) return false;
+      return Array.isArray(s.linkedEmails) && s.linkedEmails.some(function (e) { return U.normEmail(e.email) === norm; });
+    })[0];
+    if (conflict) return { ok: false, error: 'Already linked to Roll ' + conflict.rollNumber + '.' };
+    if (!Array.isArray(target.linkedEmails)) target.linkedEmails = [];
+    const existing = target.linkedEmails.filter(function (e) { return U.normEmail(e.email) === norm; })[0];
+    const now = U.nowIso();
+    if (existing) {
+      if (opts && opts.verified) existing.verified = true;
+      if (opts && opts.displayName) existing.displayName = opts.displayName;
+      existing.lastUsedAt = now;
+      if (!target.contactEmail) target.contactEmail = norm;
+      return { ok: true, alreadyLinked: true, emails: target.linkedEmails };
+    }
+    if (target.linkedEmails.length >= maxEmails) {
+      return { ok: false, error: 'Maximum of ' + maxEmails + ' Gmail accounts reached for ' + target.rollNumber + '.' };
+    }
+    target.linkedEmails.push({
+      email: norm,
+      displayName: (opts && opts.displayName) || '',
+      verified: Boolean(opts && opts.verified),
+      addedBy: (opts && opts.addedBy) || 'admin',
+      addedAt: now,
+      lastUsedAt: ''
+    });
+    if (!target.contactEmail) target.contactEmail = norm;
+    return { ok: true, alreadyLinked: false, emails: target.linkedEmails };
   },
   handle(ctx) {
     const d = ctx.data;
@@ -552,7 +1120,13 @@ const Students = {
     if (op === 'list') {
       let list = Store.read('students').students.slice();
       const q = String(d.q || '').toLowerCase();
-      if (q) list = list.filter(function (s) { return s.rollNumber.toLowerCase().indexOf(q) >= 0 || s.name.toLowerCase().indexOf(q) >= 0; });
+      if (q) {
+        list = list.filter(function (s) {
+          const emailMatch = (s.contactEmail && s.contactEmail.toLowerCase().indexOf(q) >= 0) ||
+            (Array.isArray(s.linkedEmails) && s.linkedEmails.some(function (e) { return U.normEmail(e.email).indexOf(q) >= 0; }));
+          return s.rollNumber.toLowerCase().indexOf(q) >= 0 || s.name.toLowerCase().indexOf(q) >= 0 || emailMatch;
+        });
+      }
       if (d.active === true || d.active === false) list = list.filter(function (s) { return s.active === d.active; });
       list.sort(function (a, b) { return a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true }); });
       const pg = V.paginate(list, d);
@@ -562,9 +1136,14 @@ const Students = {
     if (op === 'create') {
       const r = Students.validateRow(d);
       const cred = Passwords.create(r.password);
+      const meta = d.meta !== undefined ? U.safeObject(d.meta, CFG.MAX_META_CHARS, 'meta') : null;
       const created = Store.mutate('students', function (data) {
         if (data.students.some(function (s) { return s.rollNumber.toLowerCase() === r.rollNumber.toLowerCase(); })) throw new ApiError('DUPLICATE_ROLL', 'Roll number already exists.', 409);
-        const s = { studentId: U.shortId('STU'), rollNumber: r.rollNumber, name: r.name, active: true, cred: cred, sessionEpoch: 0, createdAt: U.nowIso(), createdBy: ctx.session.id };
+        const s = { studentId: U.shortId('STU'), rollNumber: r.rollNumber, name: r.name, active: true, cred: cred, sessionEpoch: 0, createdAt: U.nowIso(), createdBy: ctx.session.id, linkedEmails: [], contactEmail: '', meta: meta };
+        if (d.contactEmail) {
+          const lr = Students.linkEmailInData(data, s, d.contactEmail, { addedBy: ctx.session.id, verified: false });
+          if (!lr.ok) throw new ApiError('BAD_INPUT', lr.error);
+        }
         data.students.push(s);
         return s;
       });
@@ -575,16 +1154,78 @@ const Students = {
       const id = V.str(d.studentId, 'studentId', 3, 40);
       const name = d.name === undefined ? null : V.str(d.name, 'name', 1, 80);
       const roll = d.rollNumber === undefined ? null : V.roll(d.rollNumber);
+      const meta = d.meta !== undefined ? U.safeObject(d.meta, CFG.MAX_META_CHARS, 'meta') : undefined;
       const updated = Store.mutate('students', function (data) {
         const s = data.students.filter(function (x) { return x.studentId === id; })[0];
         if (!s) throw new ApiError('NOT_FOUND', 'Student not found.', 404);
         if (roll && roll.toLowerCase() !== s.rollNumber.toLowerCase() && data.students.some(function (x) { return x.rollNumber.toLowerCase() === roll.toLowerCase(); })) throw new ApiError('DUPLICATE_ROLL', 'Roll number already exists.', 409);
         if (name !== null) s.name = name;
         if (roll) s.rollNumber = roll;
+        if (meta !== undefined) s.meta = Object.assign({}, s.meta || {}, meta || {});
+        if (d.contactEmail !== undefined) s.contactEmail = d.contactEmail ? V.email(d.contactEmail) : '';
         return s;
       });
       Audit.log(ctx.session, 'student.update', id, 'OK', '');
       return Students.publicView(updated);
+    }
+    if (op === 'linkEmail') {
+      const email = V.email(d.email);
+      const out = Store.mutate('students', function (data) {
+        const s = Students.findByRef(data, d);
+        if (!s) throw new ApiError('NOT_FOUND', 'Student not found.', 404);
+        const res = Students.linkEmailInData(data, s, email, { addedBy: ctx.session.id, displayName: V.optStr(d.displayName, 'displayName', 120), verified: d.verified === true });
+        if (!res.ok) throw new ApiError('EMAIL_LINK_ERROR', res.error, 409);
+        return { student: Students.publicView(s), alreadyLinked: res.alreadyLinked };
+      });
+      Audit.log(ctx.session, 'student.linkEmail', out.student.rollNumber, 'OK', email);
+      return out;
+    }
+    if (op === 'unlinkEmail') {
+      const email = V.email(d.email);
+      const out = Store.mutate('students', function (data) {
+        const s = Students.findByRef(data, d);
+        if (!s) throw new ApiError('NOT_FOUND', 'Student not found.', 404);
+        s.linkedEmails = (Array.isArray(s.linkedEmails) ? s.linkedEmails : []).filter(function (e) { return U.normEmail(e.email) !== email; });
+        if (s.contactEmail && U.normEmail(s.contactEmail) === email) s.contactEmail = s.linkedEmails[0] ? s.linkedEmails[0].email : '';
+        return Students.publicView(s);
+      });
+      Audit.log(ctx.session, 'student.unlinkEmail', out.rollNumber, 'OK', email);
+      return { student: out };
+    }
+    if (op === 'listEmails') {
+      const q = String(d.q || '').toLowerCase();
+      const rows = [];
+      Store.read('students').students.forEach(function (s) {
+        const list = Array.isArray(s.linkedEmails) ? s.linkedEmails : [];
+        list.forEach(function (e) {
+          const item = { studentId: s.studentId, rollNumber: s.rollNumber, studentName: s.name, email: U.normEmail(e.email), displayName: e.displayName || '', verified: Boolean(e.verified), addedBy: e.addedBy || '', addedAt: e.addedAt || '', lastUsedAt: e.lastUsedAt || '' };
+          if (!q || item.rollNumber.toLowerCase().indexOf(q) >= 0 || item.email.indexOf(q) >= 0 || item.studentName.toLowerCase().indexOf(q) >= 0) rows.push(item);
+        });
+      });
+      rows.sort(function (a, b) { return a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true }) || a.email.localeCompare(b.email); });
+      return { emails: rows, maxLinkedEmails: Config.portalSettings().maxLinkedEmails };
+    }
+    if (op === 'bulkImportEmails') {
+      const rows = Array.isArray(d.rows) ? d.rows : [];
+      if (!rows.length) throw new ApiError('BAD_INPUT', 'rows[] is required.');
+      if (rows.length > 500) throw new ApiError('BAD_INPUT', 'Import at most 500 email rows per call.');
+      const results = Store.mutate('students', function (data) {
+        return rows.map(function (r, idx) {
+          const roll = String((r && r.rollNumber) || '').trim();
+          const email = String((r && r.email) || '').trim();
+          if (!roll || !email) return { row: idx + 1, rollNumber: roll, email: email, ok: false, error: 'Missing rollNumber or email.' };
+          const s = data.students.filter(function (x) { return x.rollNumber.toLowerCase() === roll.toLowerCase(); })[0];
+          if (!s) return { row: idx + 1, rollNumber: roll, email: email, ok: false, error: 'Student not found.' };
+          try {
+            const lr = Students.linkEmailInData(data, s, email, { addedBy: ctx.session.id, displayName: (r && r.displayName) || '', verified: Boolean(r && r.verified) });
+            return Object.assign({ row: idx + 1, rollNumber: s.rollNumber, email: U.normEmail(email) }, lr);
+          } catch (e) {
+            return { row: idx + 1, rollNumber: s.rollNumber, email: email, ok: false, error: e.message };
+          }
+        });
+      });
+      Audit.log(ctx.session, 'student.bulkImportEmails', 'bulk', 'OK', results.filter(function (r) { return r.ok && !r.alreadyLinked; }).length + ' added');
+      return { results: results };
     }
     if (op === 'setActive') {
       const id = V.str(d.studentId, 'studentId', 3, 40);
@@ -609,12 +1250,12 @@ const Students = {
         x.cred = cred; x.sessionEpoch = (x.sessionEpoch || 0) + 1;
       });
       Audit.log(ctx.session, 'student.resetPassword', id, 'OK', '');
-      return { studentId: id, temporaryPassword: d.password ? undefined : pw };   // shown once, never stored in clear
+      return { studentId: id, temporaryPassword: d.password ? undefined : pw };
     }
     if (op === 'import') {
       const rows = Array.isArray(d.rows) ? d.rows : [];
       if (!rows.length) throw new ApiError('BAD_INPUT', 'rows[] is required.');
-      if (rows.length > CFG.IMPORT_CHUNK) throw new ApiError('BAD_INPUT', 'Import at most ' + CFG.IMPORT_CHUNK + ' rows per call (password hashing is CPU-heavy in Apps Script).');
+      if (rows.length > CFG.IMPORT_CHUNK) throw new ApiError('BAD_INPUT', 'Import at most ' + CFG.IMPORT_CHUNK + ' rows per call.');
       const prepared = rows.map(function (r, i) {
         try { const v = Students.validateRow(r || {}); return { i: i, v: v, cred: Passwords.create(v.password) }; }
         catch (e) { return { i: i, error: e.message }; }
@@ -627,7 +1268,7 @@ const Students = {
           const k = p.v.rollNumber.toLowerCase();
           if (seen[k]) return { row: p.i + 1, ok: false, error: 'Duplicate roll number ' + p.v.rollNumber };
           seen[k] = true;
-          data.students.push({ studentId: U.shortId('STU'), rollNumber: p.v.rollNumber, name: p.v.name, active: true, cred: p.cred, sessionEpoch: 0, createdAt: U.nowIso(), createdBy: ctx.session.id });
+          data.students.push({ studentId: U.shortId('STU'), rollNumber: p.v.rollNumber, name: p.v.name, active: true, cred: p.cred, sessionEpoch: 0, createdAt: U.nowIso(), createdBy: ctx.session.id, linkedEmails: [], contactEmail: '' });
           return { row: p.i + 1, ok: true, rollNumber: p.v.rollNumber };
         });
       });
@@ -638,8 +1279,9 @@ const Students = {
       const id = V.str(d.studentId, 'studentId', 3, 40);
       const s = Students.find(id);
       if (!s) throw new ApiError('NOT_FOUND', 'Student not found.', 404);
+      const notesMap = Config.get().resultNotes;
       const attempts = Store.read('attempts').attempts.filter(function (a) { return a.studentId === id; });
-      const results = Ledger.rows().filter(function (r) { return String(r.studentId) === id; }).map(Ledger.normalise);
+      const results = Ledger.rows().filter(function (r) { return String(r.studentId) === id; }).map(function (r) { return Ledger.normalise(r, notesMap); });
       const sched = Store.read('schedules').schedules;
       const eligibility = sched.filter(function (x) { return x.status === 'AVAILABLE' || x.status === 'PUBLISHED' || x.status === 'SCHEDULED'; }).map(function (x) {
         const at = attempts.filter(function (a) { return a.scheduleId === x.scheduleId; })[0];
@@ -651,7 +1293,7 @@ const Students = {
   }
 };
 
-/* 12/13. QUESTION + ANSWER VALIDATION  (ports of the existing frontend parsers; formats unchanged) */
+/* 12/13. QUESTION + ANSWER VALIDATION */
 const TxtParser = {
   normalise(t) { return String(t || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n'); },
   duration(text) {
@@ -688,12 +1330,12 @@ const TxtParser = {
       const q = t.match(/^Q(\d+)\.\s*(.+)$/i);
       if (q) { fin(); cur = { number: parseInt(q[1], 10), stemLines: [q[2].trim()], options: {}, category: '', type: '' }; lastOpt = null; return; }
       if (!cur) return;
-      if (/^How\s*to\s*answer\s*:/i.test(t)) { lastOpt = null; return; }        // hidden metadata is discarded
+      if (/^How\s*to\s*answer\s*:/i.test(t)) { lastOpt = null; return; }
       if (t.indexOf('-->') === 0) {
         const meta = t.slice(3).trim();
         if (/^Category\b/i.test(meta)) { const p = meta.indexOf('|'); cur.category = (p !== -1 ? meta.slice(0, p) : meta).trim(); }
         else if (/^Type\s*:/i.test(meta)) { const rt = meta.replace(/^Type\s*:\s*/i, '').trim().toLowerCase(); if (rt.indexOf('fill') >= 0) cur.type = 'fillup'; else if (rt.indexOf('mcq') >= 0) cur.type = 'mcq'; }
-        lastOpt = null; return;                                                 // "--> Source:" and other meta never reach students
+        lastOpt = null; return;
       }
       const o = t.match(/^([a-dA-D])\)\s*(.+)$/);
       if (o) { const k = o[1].toLowerCase(); cur.options[k] = o[2].trim(); lastOpt = k; return; }
@@ -779,7 +1421,7 @@ const Tests = {
   listView(t) {
     return { testId: t.testId, title: t.title, status: t.status, version: t.version, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy,
       validation: t.validation ? { ok: t.validation.ok, checkedAt: t.validation.checkedAt, errors: t.validation.errors.length, warnings: t.validation.warnings.length, summary: t.validation.summary } : null,
-      questionsSha256: t.qHash, answersSha256: t.aHash, locked: Tests.isLocked(t.testId) };
+      questionsSha256: t.qHash, answersSha256: t.aHash, locked: Tests.isLocked(t.testId), meta: t.meta || null };
   },
   isLocked(testId) {
     return Store.read('schedules').schedules.some(function (s) { return s.testId === testId && ['CLOSED', 'CANCELLED', 'ARCHIVED'].indexOf(s.status) < 0; });
@@ -802,11 +1444,31 @@ const Tests = {
       const t = d.testId ? Tests.get(d.testId) : { questionsText: TxtParser.normalise(d.questionsText) };
       return { questions: TxtParser.preview(t.questionsText) };
     }
+    if (op === 'clone') {
+      const src = Tests.get(V.str(d.testId, 'testId', 3, 40));
+      const newTitle = V.optStr(d.title, 'title', 200) || (src.title + ' (Copy)');
+      const copy = Store.mutate('tests', function (data) {
+        const t = {
+          testId: U.shortId('T'), status: 'DRAFT', version: 1,
+          title: newTitle, instructions: src.instructions || '',
+          questionsText: src.questionsText, answersText: src.answersText,
+          qHash: src.qHash, aHash: src.aHash, validation: null,
+          meta: src.meta ? U.clone(src.meta) : null,
+          createdAt: U.nowIso(), createdBy: ctx.session.id,
+          updatedAt: U.nowIso(), updatedBy: ctx.session.id
+        };
+        data.tests.push(t);
+        return t;
+      });
+      Audit.log(ctx.session, 'test.clone', copy.testId, 'OK', 'from ' + src.testId);
+      return Tests.listView(copy);
+    }
     if (op === 'save') {
       const q = TxtParser.normalise(V.str(String(d.questionsText || ''), 'questionsText', 1, CFG.MAX_TXT_CHARS));
       const a = TxtParser.normalise(V.str(String(d.answersText || ''), 'answersText', 1, CFG.MAX_TXT_CHARS));
       const instr = V.optStr(d.instructions, 'instructions', 2000);
       const title = V.optStr(d.title, 'title', 200);
+      const meta = d.meta !== undefined ? U.safeObject(d.meta, CFG.MAX_META_CHARS, 'meta') : undefined;
       const qh = U.sha256Hex(q), ah = U.sha256Hex(a);
       const saved = Store.mutate('tests', function (data) {
         let t;
@@ -814,7 +1476,9 @@ const Tests = {
           t = data.tests.filter(function (x) { return x.testId === d.testId; })[0];
           if (!t) throw new ApiError('NOT_FOUND', 'Test not found.', 404);
           if (d.expectedVersion !== undefined && Number(d.expectedVersion) !== t.version) throw new ApiError('VERSION_CONFLICT', 'This draft was changed by someone else. Reload it.', 409);
-          if (Tests.isLocked(t.testId) && (t.qHash !== qh || t.aHash !== ah)) throw new ApiError('TEST_LOCKED', 'This test is attached to an active schedule and its content cannot change.', 409);
+          if (Tests.isLocked(t.testId) && (t.qHash !== qh || t.aHash !== ah) && ctx.session.role !== ROLE.SUPER_ADMIN) {
+            throw new ApiError('TEST_LOCKED', 'This test is attached to an active schedule and its content cannot change.', 409);
+          }
         } else {
           t = { testId: U.shortId('T'), status: 'DRAFT', version: 0, createdAt: U.nowIso(), createdBy: ctx.session.id, validation: null };
           data.tests.push(t);
@@ -822,6 +1486,7 @@ const Tests = {
         const changed = t.qHash !== qh || t.aHash !== ah;
         t.questionsText = q; t.answersText = a; t.qHash = qh; t.aHash = ah; t.instructions = instr;
         t.title = title || TxtParser.parseQuestions(q).title || 'Untitled test';
+        if (meta !== undefined) t.meta = Object.assign({}, t.meta || {}, meta || {});
         if (changed) { if (t.status === 'VALIDATED') transition_(TEST_TRANSITIONS, 'VALIDATED', 'DRAFT', 'test'); t.status = 'DRAFT'; t.validation = null; }
         t.version += 1; t.updatedAt = U.nowIso(); t.updatedBy = ctx.session.id;
         return t;
@@ -904,16 +1569,10 @@ const Publisher = {
   saveSnapshot(rec, qText, aText) {
     const f = Store.file(Publisher.snapName(rec.publicationId), true, '{}');
     f.setContent(JSON.stringify({
-      publicationId: rec.publicationId,
-      testId: rec.testId,
-      title: rec.title,
-      questionsText: qText,
-      answersText: aText,
-      questionsSha256: rec.questionsSha256,
-      answersSha256: rec.answersSha256,
-      questionCount: rec.questionCount,
-      durationMin: rec.durationMin,
-      savedAt: U.nowIso()
+      publicationId: rec.publicationId, testId: rec.testId, title: rec.title,
+      questionsText: qText, answersText: aText,
+      questionsSha256: rec.questionsSha256, answersSha256: rec.answersSha256,
+      questionCount: rec.questionCount, durationMin: rec.durationMin, savedAt: U.nowIso()
     }));
   },
   loadSnapshot(pub) {
@@ -932,7 +1591,6 @@ const Publisher = {
     } catch (e) { /* fall through */ }
     return null;
   },
-  /** One commit, one tree that contains ONLY questions.txt and answers.txt, one fast-forward-only ref update. */
   pushPair(qText, aText, message) {
     const o = Config.github(); const base = '/repos/' + o.owner + '/' + o.repo;
     const ref = Github.api('GET', base + '/git/ref/heads/' + o.branch);
@@ -941,7 +1599,7 @@ const Publisher = {
     const ba = Github.api('POST', base + '/git/blobs', { content: aText, encoding: 'utf-8' });
     const tree = Github.api('POST', base + '/git/trees', { tree: [
       { path: 'questions.txt', mode: '100644', type: 'blob', sha: bq.sha },
-      { path: 'answers.txt', mode: '100644', type: 'blob', sha: ba.sha }] });       // no base_tree => repository contains exactly these two files
+      { path: 'answers.txt', mode: '100644', type: 'blob', sha: ba.sha }] });
     const commit = Github.api('POST', base + '/git/commits', { message: message, tree: tree.sha, parents: [parentSha] });
     try { Github.api('PATCH', base + '/git/refs/heads/' + o.branch, { sha: commit.sha, force: false }); }
     catch (e) { if (e.ghStatus === 422) throw new ApiError('GITHUB_CONFLICT', 'The branch changed during publishing. Nothing was published; please retry.', 409); throw e; }
@@ -954,16 +1612,12 @@ const Publisher = {
     if (!verified) throw new ApiError('PUBLISH_VERIFY_FAILED', 'Commit was created but verification failed. Check the repository.', 502);
     return { commitSha: commit.sha, treeSha: tree.sha, parentSha: parentSha, questionsBlobSha: bq.sha, answersBlobSha: ba.sha };
   },
-  conflictingSchedule(testId) {
-    return null; // Multi-test concurrent mode: admins may schedule and run any tests at any time.
-  },
+  conflictingSchedule() { return null; },
   publish(testId, actor, scheduleId) {
     const t = Tests.get(testId);
     if (t.status !== 'VALIDATED') throw new ApiError('NOT_VALIDATED', 'Only VALIDATED tests can be published.', 409);
     const fresh = TxtParser.validate(t.questionsText, t.answersText);
     if (!fresh.ok) throw new ApiError('VALIDATION_FAILED', 'The test has critical validation errors.', 422);
-    const clash = Publisher.conflictingSchedule(testId);
-    if (clash) throw new ApiError('PUBLISH_CONFLICT', 'Another examination (' + clash.testTitle + ') is published or live; the repository can hold only one test.', 409);
     if (Cache.get('PUBLISH_BUSY')) throw new ApiError('PUBLISH_BUSY', 'Another publication is in progress.', 409);
     Cache.put('PUBLISH_BUSY', '1', 120);
     const pubId = U.shortId('PUB');
@@ -971,10 +1625,8 @@ const Publisher = {
       questionsSha256: t.qHash, answersSha256: t.aHash, questionCount: fresh.summary.questionCount, durationMin: fresh.summary.durationMin, visible: false, storage: 'drive' };
     Store.mutate('publications', function (data) { data.publications.unshift(rec); data.publications.length = Math.min(data.publications.length, CFG.PUBLICATION_HISTORY_MAX); });
     try {
-      // Save immutable snapshot in Drive so multiple tests can run simultaneously with zero DB-en collisions or CDN delay.
       Publisher.saveSnapshot(rec, t.questionsText, t.answersText);
       Object.assign(rec, { status: 'PUBLISHED', visible: true, visibleAt: U.nowIso(), publishedAt: U.nowIso() });
-      // Best-effort mirror to GitHub DB-en (still strictly questions.txt & answers.txt).
       try {
         const g = Publisher.pushPair(t.questionsText, t.answersText, 'Publish ' + t.title + ' [' + pubId + ']');
         Object.assign(rec, g);
@@ -997,7 +1649,6 @@ const Publisher = {
   save(rec) {
     Store.mutate('publications', function (data) { const i = data.publications.findIndex(function (p) { return p.publicationId === rec.publicationId; }); if (i >= 0) data.publications[i] = rec; });
   },
-  /** GitHub Pages / CDN propagation: a commit is NOT proof students can see it. Compare what the public site serves. */
   checkVisible(pub) {
     if (Publisher.loadSnapshot(pub)) {
       if (!pub.visible) { pub.visible = true; pub.visibleAt = U.nowIso(); Publisher.save(pub); }
@@ -1022,7 +1673,7 @@ const Publisher = {
     if (op === 'verify') {
       const p = Store.read('publications', { fresh: true }).publications.filter(function (x) { return x.publicationId === d.publicationId; })[0];
       if (!p || p.status !== 'PUBLISHED') throw new ApiError('NOT_FOUND', 'Published record not found.', 404);
-      return { publicationId: p.publicationId, visible: Publisher.checkVisible(p), note: 'Visible means the public site currently serves files matching the published hashes.' };
+      return { publicationId: p.publicationId, visible: Publisher.checkVisible(p), note: 'Visible means the exam bundle is verified and ready for students.' };
     }
     if (op === 'publish') {
       const testId = V.str(d.testId, 'testId', 3, 40);
@@ -1042,8 +1693,8 @@ const Publisher = {
         visible: visible,
         linkedSchedules: linked,
         note: visible
-          ? 'Published and verified live on GitHub Pages.' + (linked.length ? ' Linked schedule(s): ' + linked.join(', ') + '.' : '')
-          : 'Commit verified. Public visibility is propagating on GitHub Pages (auto-rechecked by Scheduler and student lobby).'
+          ? 'Published and verified live.' + (linked.length ? ' Linked schedule(s): ' + linked.join(', ') + '.' : '')
+          : 'Commit verified. Public visibility is propagating.'
       };
     }
     throw new ApiError('BAD_OP', 'Unknown operation.');
@@ -1065,11 +1716,13 @@ const Schedules = {
       return s;
     });
   },
-  overlaps(list, testId, opens, closes, skipId) {
-    return null; // Multiple overlapping / same-day tests are allowed.
-  },
+  overlaps() { return null; },
   view(s) {
-    return Object.assign({}, s, { opensAtIst: Time.ist(Date.parse(s.opensAt)), closesAtIst: Time.ist(Date.parse(s.closesAt)) });
+    return Object.assign({}, s, {
+      opensAtIst: Time.ist(Date.parse(s.opensAt)),
+      closesAtIst: Time.ist(Date.parse(s.closesAt)),
+      maxSneakOuts: s.maxSneakOuts || Config.portalSettings().maxSneakOuts
+    });
   },
   handle(ctx) {
     const d = ctx.data; const op = d.op || 'list';
@@ -1087,12 +1740,12 @@ const Schedules = {
       if (closes <= opens) throw new ApiError('BAD_SCHEDULE', 'Closing time must be after opening time.');
       if (closes <= Date.now()) throw new ApiError('BAD_SCHEDULE', 'Closing time is in the past.');
       const dur = d.durationMin !== undefined ? V.int(d.durationMin, 'durationMin', 1, 300) : (test.validation && test.validation.summary && test.validation.summary.durationMin);
-      if (!dur) throw new ApiError('BAD_SCHEDULE', 'durationMin is required (the test file declares none).');
+      if (!dur) throw new ApiError('BAD_SCHEDULE', 'durationMin is required.');
+      const maxSneak = d.maxSneakOuts !== undefined ? V.int(d.maxSneakOuts, 'maxSneakOuts', 1, 20) : Config.portalSettings().maxSneakOuts;
+      const meta = d.meta !== undefined ? U.safeObject(d.meta, CFG.MAX_META_CHARS, 'meta') : null;
       const sc = Store.mutate('schedules', function (data) {
-        const clash = Schedules.overlaps(data.schedules, test.testId, opens, closes, null);
-        if (clash) throw new ApiError('SCHEDULE_OVERLAP', 'Overlaps "' + clash.testTitle + '" (the repository can hold only one test at a time, including its publishing lead time).', 409);
         const s = { scheduleId: U.shortId('SCH'), testId: test.testId, testTitle: test.title, opensAt: new Date(opens).toISOString(), closesAt: new Date(closes).toISOString(),
-          durationMin: dur, enabled: d.enabled !== false, status: 'SCHEDULED', publicationId: null, publishRetries: 0, lastError: null, createdAt: U.nowIso(), createdBy: ctx.session.id, history: [] };
+          durationMin: dur, maxSneakOuts: maxSneak, meta: meta, enabled: d.enabled !== false, status: 'SCHEDULED', publicationId: null, publishRetries: 0, lastError: null, createdAt: U.nowIso(), createdBy: ctx.session.id, history: [] };
         data.schedules.push(s); return s;
       });
       Audit.log(ctx.session, 'schedule.create', sc.scheduleId, 'OK', sc.testTitle);
@@ -1107,17 +1760,26 @@ const Schedules = {
       return { ok: true, serverTime: U.nowIso(), summary: summary };
     }
     const id = V.str(d.scheduleId, 'scheduleId', 3, 40);
-    if (op === 'reschedule') {
-      const opens = d.opensAt ? Time.parse(d.opensAt, 'opensAt') : null, closes = d.closesAt ? Time.parse(d.closesAt, 'closesAt') : null;
+    if (op === 'reschedule' || op === 'update') {
+      const isSuper = ctx.session.role === ROLE.SUPER_ADMIN;
+      const opens = d.opensAt ? Time.parse(d.opensAt, 'opensAt') : null;
+      const closes = d.closesAt ? Time.parse(d.closesAt, 'closesAt') : null;
       const dur = d.durationMin !== undefined ? V.int(d.durationMin, 'durationMin', 1, 300) : null;
+      const maxSneak = d.maxSneakOuts !== undefined ? V.int(d.maxSneakOuts, 'maxSneakOuts', 1, 20) : null;
+      const meta = d.meta !== undefined ? U.safeObject(d.meta, CFG.MAX_META_CHARS, 'meta') : undefined;
       const s = Store.mutate('schedules', function (data) {
         const x = data.schedules.filter(function (y) { return y.scheduleId === id; })[0];
         if (!x) throw new ApiError('NOT_FOUND', 'Schedule not found.', 404);
-        if (['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].indexOf(x.status) < 0 && !(x.status === 'AVAILABLE' && !opens && !dur)) throw new ApiError('ILLEGAL_STATE', 'A ' + x.status + ' schedule cannot be changed this way.', 409);
+        if (!isSuper && ['SCHEDULED', 'PUBLISH_FAILED', 'PUBLISHED'].indexOf(x.status) < 0 && !(x.status === 'AVAILABLE' && !opens && !dur)) {
+          throw new ApiError('ILLEGAL_STATE', 'A ' + x.status + ' schedule cannot be changed this way.', 409);
+        }
         const no = opens || Date.parse(x.opensAt), nc = closes || Date.parse(x.closesAt);
         if (nc <= no) throw new ApiError('BAD_SCHEDULE', 'Closing time must be after opening time.');
-        if (Schedules.overlaps(data.schedules, x.testId, no, nc, id)) throw new ApiError('SCHEDULE_OVERLAP', 'The new times overlap another schedule.', 409);
-        x.opensAt = new Date(no).toISOString(); x.closesAt = new Date(nc).toISOString(); if (dur) x.durationMin = dur;
+        x.opensAt = new Date(no).toISOString();
+        x.closesAt = new Date(nc).toISOString();
+        if (dur !== null) x.durationMin = dur;
+        if (maxSneak !== null) x.maxSneakOuts = maxSneak;
+        if (meta !== undefined) x.meta = Object.assign({}, x.meta || {}, meta || {});
         if (x.status === 'PUBLISH_FAILED') { x.status = 'SCHEDULED'; x.publishRetries = 0; }
         return x;
       });
@@ -1154,7 +1816,7 @@ const Schedules = {
   }
 };
 
-/* 30. SCHEDULED TRIGGERS (tick runs every 5 minutes) */
+/* 30. SCHEDULED TRIGGERS */
 const Scheduler = {
   findReusablePub(testId) {
     let t = null;
@@ -1283,7 +1945,6 @@ const Attempts = {
       data.attempts.forEach(function (a) { if (a.scheduleId === scheduleId && a.status === 'IN_PROGRESS' && Date.now() > Date.parse(a.deadlineAt) + (CFG.SUBMIT_GRACE_S + CFG.LATE_ACCEPT_S) * 1000) a.status = 'EXPIRED'; });
     });
   },
-  /** Student-facing schedule state is computed from server time; the browser clock is irrelevant. */
   liveWindow(s, now) {
     return s.enabled !== false && now >= Date.parse(s.opensAt) && now < Date.parse(s.closesAt) && (s.status === 'AVAILABLE' || s.status === 'PUBLISHED');
   },
@@ -1291,6 +1952,7 @@ const Attempts = {
     const now = Date.now(); const sid = ctx.session.id;
     const pubs = Store.read('publications', { fresh: true }).publications;
     const atts = Store.read('attempts').attempts.filter(function (a) { return a.studentId === sid; });
+    const ps = Config.portalSettings();
     const exams = Store.read('schedules').schedules.filter(function (s) {
       return ['CANCELLED', 'ARCHIVED'].indexOf(s.status) < 0 && Date.parse(s.closesAt) > now - 7 * 86400000;
     }).map(function (s) {
@@ -1323,10 +1985,14 @@ const Attempts = {
       else if (!pub || !pub.visible) { state = 'PREPARING'; reason = 'The test is being prepared. Try again shortly.'; }
       else if (Attempts.liveWindow(s, now)) { state = at && at.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'AVAILABLE'; eligible = true; }
       const showPub = eligible && pub;
-      return { scheduleId: s.scheduleId, testId: s.testId, title: s.testTitle, durationMin: s.durationMin, opensAt: s.opensAt, closesAt: s.closesAt,
+      return {
+        scheduleId: s.scheduleId, testId: s.testId, title: s.testTitle, durationMin: s.durationMin,
+        maxSneakOuts: s.maxSneakOuts || ps.maxSneakOuts,
+        opensAt: s.opensAt, closesAt: s.closesAt,
         instructions: (Store.read('tests').tests.filter(function (t) { return t.testId === s.testId; })[0] || {}).instructions || Config.get().defaultInstructions,
         state: state, eligible: eligible, reason: reason, attemptId: at ? at.attemptId : null, attemptDeadlineAt: at && at.status === 'IN_PROGRESS' ? at.deadlineAt : null,
-        publication: showPub ? { publicationId: pub.publicationId, questionsSha256: pub.questionsSha256, answersSha256: pub.answersSha256, questionCount: pub.questionCount, baseUrl: Config.get().pagesBase } : null };
+        publication: showPub ? { publicationId: pub.publicationId, questionsSha256: pub.questionsSha256, answersSha256: pub.answersSha256, questionCount: pub.questionCount, baseUrl: Config.get().pagesBase } : null
+      };
     });
     return { serverTime: U.nowIso(), exams: exams };
   },
@@ -1364,6 +2030,7 @@ const Attempts = {
     const a = out.attempt;
     const snap = Publisher.loadSnapshot(pub);
     return { attemptId: a.attemptId, startedAt: a.startedAt, deadlineAt: a.deadlineAt, serverTime: U.nowIso(), resumed: out.resumed, durationMin: s.durationMin,
+      maxSneakOuts: s.maxSneakOuts || Config.portalSettings().maxSneakOuts,
       publication: { publicationId: pub.publicationId, questionsSha256: pub.questionsSha256, answersSha256: pub.answersSha256, questionCount: pub.questionCount, baseUrl: Config.get().pagesBase, hasDriveBundle: !!snap } };
   },
   bundle(ctx) {
@@ -1405,12 +2072,20 @@ const Submissions = {
         if (isFinite(t) && isFinite(c) && c >= 0 && c <= t && t <= total) cats[String(k).slice(0, 60)] = { correct: c, total: t };
       });
     }
+    const sneakOuts = d.sneakOuts !== undefined && d.sneakOuts !== null ? Math.max(0, Math.min(999, Math.floor(Number(d.sneakOuts) || 0))) : '';
+    const maxSneakOuts = d.maxSneakOuts !== undefined && d.maxSneakOuts !== null ? Math.max(1, Math.min(99, Math.floor(Number(d.maxSneakOuts) || Config.portalSettings().maxSneakOuts))) : Config.portalSettings().maxSneakOuts;
+    const autoSubmitReason = V.optStr(d.autoSubmitReason, 'autoSubmitReason', 40) || 'MANUAL';
+    const contactEmail = d.contactEmail && U.isEmail(d.contactEmail) ? U.normEmail(d.contactEmail) : '';
+    const device = V.optStr(d.device, 'device', 180);
+    const networkJson = d.network ? U.scrub(JSON.stringify(d.network)).slice(0, 2000) : '';
+    const sneakLogJson = Array.isArray(d.sneakLog) ? U.scrub(JSON.stringify(d.sneakLog.slice(-60))).slice(0, 4000) : '';
+
     const rec = Lock.run(function () {
       const env = Store.read('attempts', { fresh: true });
       const a = env.attempts.filter(function (x) { return x.attemptId === attemptId; })[0];
       if (!a || a.studentId !== ctx.session.id) throw new ApiError('NOT_FOUND', 'Attempt not found.', 404);
       const existing = Ledger.findByAttempt(attemptId);
-      if (a.status === 'SUBMITTED' || existing) return { duplicate: true, row: existing ? Ledger.normalise(existing) : null };   // idempotent
+      if (a.status === 'SUBMITTED' || existing) return { duplicate: true, row: existing ? Ledger.normalise(existing, Config.get().resultNotes) : null };
       if (a.status === 'EXPIRED') throw new ApiError('ATTEMPT_EXPIRED', 'This attempt expired and can no longer be submitted.', 403);
       const pub = Store.read('publications', { fresh: true }).publications.filter(function (p) { return p.publicationId === a.publicationId; })[0];
       if (!pub || pub.questionCount !== total) throw new ApiError('INCONSISTENT_RESULT', 'Total marks do not match the published test.');
@@ -1421,50 +2096,64 @@ const Submissions = {
         throw new ApiError('ATTEMPT_EXPIRED', 'The submission window has closed.', 403);
       }
       const stu = Students.find(a.studentId);
-      const maxSneak = d.maxSneakOuts !== undefined ? V.int(d.maxSneakOuts, 'maxSneakOuts', 1, 100) : 3;
-      const sneakOuts = d.sneakOuts !== undefined ? V.int(d.sneakOuts, 'sneakOuts', 0, 100) : 0;
-      const submitReason = (d.autoSubmitReason && ['MANUAL', 'TIMER', 'SNEAK_OUT_LIMIT'].indexOf(String(d.autoSubmitReason)) >= 0) ? String(d.autoSubmitReason) : 'MANUAL';
-      const row = { submissionId: U.shortId('SUB'), attemptId: attemptId, testId: a.testId, publicationId: a.publicationId, studentId: a.studentId, rollNumber: a.rollNumber, studentName: stu ? stu.name : '',
-        submittedAt: new Date(now).toISOString(), score: score, totalMarks: total, percentage: Math.round(score * 1000 / total) / 10, correctCount: correct, incorrectCount: wrong, unansweredCount: blank,
-        timeTaken: Math.max(0, Math.round((now - Date.parse(a.startedAt)) / 1000)), gradingSource: 'client', verificationStatus: 'unverified',
-        submissionStatus: late > CFG.SUBMIT_GRACE_S ? 'LATE' : 'ACCEPTED', categoryBreakdown: JSON.stringify(cats),
-        sneakOuts: sneakOuts, maxSneakOuts: maxSneak, autoSubmitReason: submitReason };
-      Ledger.append(row);                                   // ledger first: an accepted result is never lost
+      const row = {
+        submissionId: U.shortId('SUB'), attemptId: attemptId, testId: a.testId, publicationId: a.publicationId,
+        studentId: a.studentId, rollNumber: a.rollNumber, studentName: stu ? stu.name : '',
+        submittedAt: new Date(now).toISOString(), score: score, totalMarks: total,
+        percentage: Math.round(score * 1000 / total) / 10, correctCount: correct, incorrectCount: wrong, unansweredCount: blank,
+        timeTaken: Math.max(0, Math.round((now - Date.parse(a.startedAt)) / 1000)), gradingSource: 'client',
+        verificationStatus: 'unverified', submissionStatus: late > CFG.SUBMIT_GRACE_S ? 'LATE' : 'ACCEPTED',
+        categoryBreakdown: JSON.stringify(cats),
+        sneakOuts: sneakOuts, maxSneakOuts: maxSneakOuts, autoSubmitReason: autoSubmitReason,
+        contactEmail: contactEmail || (stu && stu.contactEmail) || '',
+        device: device, networkJson: networkJson, sneakLogJson: sneakLogJson
+      };
+      Ledger.append(row);
       Store.mutate('attempts', function (data) {
         const y = data.attempts.filter(function (x) { return x.attemptId === attemptId; })[0];
         transition_(ATTEMPT_TRANSITIONS, y.status, 'SUBMITTED', 'attempt');
         y.status = 'SUBMITTED'; y.submissionId = row.submissionId; y.submittedAt = row.submittedAt;
       });
-      return { duplicate: false, row: Ledger.normalise(row) };
+      return { duplicate: false, row: Ledger.normalise(row, Config.get().resultNotes) };
     });
     if (!rec.duplicate) {
-      Audit.log(ctx.session, 'submission.accept', rec.row.submissionId, 'OK', rec.row.submissionStatus);
-      Discord.notify('submission', Discord.submissionEmbed(rec.row), 'sub_' + rec.row.submissionId);    // after the ledger write; failure cannot invalidate the result
+      Audit.log(ctx.session, 'submission.accept', rec.row.submissionId, 'OK', rec.row.submissionStatus + (sneakOuts !== '' ? ' sneak=' + sneakOuts + '/' + maxSneakOuts : ''));
+      Discord.notify('submission', Discord.submissionEmbed(rec.row), 'sub_' + rec.row.submissionId);
     }
     return { duplicate: rec.duplicate, receipt: rec.row ? Submissions.studentView(rec.row) : null };
   },
   studentView(r) {
-    return { submissionId: r.submissionId, testId: r.testId, studentName: r.studentName, rollNumber: r.rollNumber, submittedAt: r.submittedAt, score: r.score, totalMarks: r.totalMarks,
-      percentage: r.percentage, correctCount: r.correctCount, incorrectCount: r.incorrectCount, unansweredCount: r.unansweredCount, categoryBreakdown: r.categoryBreakdown,
-      submissionStatus: r.submissionStatus, gradingSource: r.gradingSource, verificationStatus: r.verificationStatus,
-      sneakOuts: r.sneakOuts, maxSneakOuts: r.maxSneakOuts, autoSubmitReason: r.autoSubmitReason };
+    return {
+      submissionId: r.submissionId, testId: r.testId, studentName: r.studentName, rollNumber: r.rollNumber,
+      submittedAt: r.submittedAt, score: r.score, totalMarks: r.totalMarks, percentage: r.percentage,
+      correctCount: r.correctCount, incorrectCount: r.incorrectCount, unansweredCount: r.unansweredCount,
+      categoryBreakdown: r.categoryBreakdown, submissionStatus: r.submissionStatus,
+      gradingSource: r.gradingSource, verificationStatus: r.verificationStatus,
+      sneakOuts: r.sneakOuts, maxSneakOuts: r.maxSneakOuts, autoSubmitReason: r.autoSubmitReason,
+      contactEmail: r.contactEmail, device: r.device, sneakLog: r.sneakLog
+    };
   },
   myResults(ctx) {
     const titles = {}; Store.read('tests').tests.forEach(function (t) { titles[t.testId] = t.title; });
-    return { results: Ledger.rows().filter(function (r) { return String(r.studentId) === ctx.session.id; }).map(Ledger.normalise).map(function (r) {
-      const v = Submissions.studentView(r); v.testTitle = titles[r.testId] || ''; return v; }) };
+    const notesMap = Config.get().resultNotes;
+    return {
+      results: Ledger.rows().filter(function (r) { return String(r.studentId) === ctx.session.id; })
+        .map(function (r) { return Ledger.normalise(r, notesMap); })
+        .map(function (r) { const v = Submissions.studentView(r); v.testTitle = titles[r.testId] || ''; return v; })
+    };
   }
 };
 
 /* 18. RESULTS MANAGEMENT */
 const Results = {
   filter(d) {
-    let rows = Ledger.rows().map(Ledger.normalise);
+    const notesMap = Config.get().resultNotes;
+    let rows = Ledger.rows().map(function (r) { return Ledger.normalise(r, notesMap); });
     const q = String(d.q || '').toLowerCase();
     if (d.testId) rows = rows.filter(function (r) { return r.testId === d.testId; });
     if (d.studentId) rows = rows.filter(function (r) { return r.studentId === d.studentId; });
     if (d.rollNumber) rows = rows.filter(function (r) { return r.rollNumber.toLowerCase() === String(d.rollNumber).toLowerCase(); });
-    if (q) rows = rows.filter(function (r) { return r.studentName.toLowerCase().indexOf(q) >= 0 || r.rollNumber.toLowerCase().indexOf(q) >= 0; });
+    if (q) rows = rows.filter(function (r) { return r.studentName.toLowerCase().indexOf(q) >= 0 || r.rollNumber.toLowerCase().indexOf(q) >= 0 || (r.contactEmail && r.contactEmail.toLowerCase().indexOf(q) >= 0); });
     if (d.from) { const f = Time.parse(d.from + (String(d.from).length === 10 ? 'T00:00' : ''), 'from'); rows = rows.filter(function (r) { return Date.parse(r.submittedAt) >= f; }); }
     if (d.to) { const t = Time.parse(d.to + (String(d.to).length === 10 ? 'T23:59' : ''), 'to'); rows = rows.filter(function (r) { return Date.parse(r.submittedAt) <= t; }); }
     if (d.minPct !== undefined && d.minPct !== '') rows = rows.filter(function (r) { return r.percentage >= Number(d.minPct); });
@@ -1474,14 +2163,28 @@ const Results = {
   },
   handle(ctx) {
     const d = ctx.data; const op = d.op || 'list';
-    if (op === 'list') { const pg = V.paginate(Results.filter(d), d); return pg; }
+    if (op === 'list') { return V.paginate(Results.filter(d), d); }
     if (op === 'detail') {
-      const r = Ledger.rows().map(Ledger.normalise).filter(function (x) { return x.submissionId === d.submissionId; })[0];
+      const notesMap = Config.get().resultNotes;
+      const r = Ledger.rows().map(function (x) { return Ledger.normalise(x, notesMap); }).filter(function (x) { return x.submissionId === d.submissionId; })[0];
       if (!r) throw new ApiError('NOT_FOUND', 'Submission not found.', 404);
       const att = Store.read('attempts').attempts.filter(function (a) { return a.attemptId === r.attemptId; })[0] || null;
       const pub = Store.read('publications').publications.filter(function (p) { return p.publicationId === r.publicationId; })[0] || null;
       return { submission: r, attempt: att, publication: pub ? { publicationId: pub.publicationId, commitSha: pub.commitSha, publishedAt: pub.publishedAt } : null,
-        note: 'Client-graded (gradingSource=client) and therefore unverified: the answer key is publicly readable, so scores are not tamper-proof.' };
+        note: 'Scores are recorded directly in the Google Sheets ledger. Super Admins may attach an administrative note without altering the immutable score row.' };
+    }
+    if (op === 'annotate') {
+      Perm.require(ctx.session, 'super');
+      const subId = V.str(d.submissionId, 'submissionId', 3, 40);
+      const text = V.optStr(d.note, 'note', 600);
+      const cleared = Boolean(d.flaggedCleared);
+      Store.mutate('config', function (c) {
+        if (!c.resultNotes || typeof c.resultNotes !== 'object') c.resultNotes = {};
+        if (!text && !cleared) delete c.resultNotes[subId];
+        else c.resultNotes[subId] = { text: text, flaggedCleared: cleared, by: ctx.session.id, at: U.nowIso() };
+      });
+      Audit.log(ctx.session, 'result.annotate', subId, 'OK', cleared ? 'flag cleared' : 'note updated');
+      return { submissionId: subId, note: text, flaggedCleared: cleared };
     }
     throw new ApiError('BAD_OP', 'Unknown operation.');
   }
@@ -1512,7 +2215,7 @@ const Analytics = {
     return { totalSubmissions: rows.length, activeStudents: activeCount, tests: tests,
       categories: Object.keys(cats).map(function (k) { const c = cats[k]; return { category: k, correct: c.correct, total: c.total, accuracy: c.total ? Math.round(c.correct / c.total * 1000) / 10 : 0 }; }),
       trend: Object.keys(trend).sort().map(function (k) { return { date: k, submissions: trend[k] }; }),
-      note: 'Based only on stored ledger rows. Scores are client-graded and unverified.' };
+      note: 'Based only on stored ledger rows.' };
   }
 };
 
@@ -1520,17 +2223,25 @@ const Analytics = {
 const Exports = {
   handle(ctx) {
     const d = ctx.data; const kind = d.kind || 'results';
-    if (kind !== 'results' && kind !== 'students') throw new ApiError('BAD_OP', 'kind must be results or students.');
+    if (kind !== 'results' && kind !== 'students' && kind !== 'emails') throw new ApiError('BAD_OP', 'kind must be results, students, or emails.');
     let header, lines;
     if (kind === 'results') {
       const rows = Results.filter(d);
-      header = SHEETS.Submissions.headers.filter(function (h) { return h !== 'categoryBreakdown'; });
+      header = SHEETS.Submissions.headers.filter(function (h) { return h !== 'categoryBreakdown' && h !== 'networkJson' && h !== 'sneakLogJson'; });
       lines = rows.map(function (r) { return header.map(function (h) { return U.csvCell(r[h]); }).join(','); });
+    } else if (kind === 'emails') {
+      header = ['rollNumber', 'studentName', 'email', 'verified', 'addedBy', 'addedAt'];
+      lines = [];
+      Store.read('students').students.forEach(function (s) {
+        (Array.isArray(s.linkedEmails) ? s.linkedEmails : []).forEach(function (e) {
+          lines.push([s.rollNumber, s.name, e.email, e.verified ? 'true' : 'false', e.addedBy || '', e.addedAt || ''].map(U.csvCell).join(','));
+        });
+      });
     } else {
-      header = ['studentId', 'rollNumber', 'name', 'active', 'createdAt', 'lastLoginAt'];
+      header = ['studentId', 'rollNumber', 'name', 'contactEmail', 'active', 'createdAt', 'lastLoginAt'];
       lines = Store.read('students').students.map(function (s) { return header.map(function (h) { return U.csvCell(s[h] === undefined ? '' : s[h]); }).join(','); });
     }
-    const content = '\uFEFF' + [header.join(',')].concat(lines).join('\r\n');   // BOM => opens correctly in Excel
+    const content = '\uFEFF' + [header.join(',')].concat(lines).join('\r\n');
     const filename = 'vvm-' + kind + '-' + Time.istDay(Date.now()) + '.csv';
     Audit.log(ctx.session, 'export.' + kind, filename, 'OK', lines.length + ' rows');
     return { filename: filename, mimeType: 'text/csv;charset=utf-8', rows: lines.length, content: content };
@@ -1544,10 +2255,14 @@ const Discord = {
     return Props.get(map[kind]) || Props.get('DISCORD_SYSTEM_WEBHOOK') || Props.get('DISCORD_SUBMISSION_WEBHOOK') || Props.get('DISCORD_SECURITY_WEBHOOK') || '';
   },
   submissionEmbed(r) {
-    return { title: 'Examination submitted', color: r.percentage >= 40 ? 0x059669 : 0xd97706,
-      fields: [{ name: 'Student', value: r.studentName + ' (' + r.rollNumber + ')', inline: true }, { name: 'Score', value: r.score + '/' + r.totalMarks + ' (' + r.percentage + '%)', inline: true },
-        { name: 'Sneak-Outs', value: r.sneakOuts != null ? (r.sneakOuts + '/' + (r.maxSneakOuts || 3) + ' (' + Math.max(0, (r.maxSneakOuts || 3) - r.sneakOuts) + ' left)') : '—', inline: true },
-        { name: 'Status', value: r.submissionStatus + ' / ' + r.verificationStatus + (r.autoSubmitReason && r.autoSubmitReason !== 'MANUAL' ? ' · ' + r.autoSubmitReason : ''), inline: true }], timestamp: r.submittedAt };
+    const fields = [
+      { name: 'Student', value: r.studentName + ' (' + r.rollNumber + ')', inline: true },
+      { name: 'Score', value: r.score + '/' + r.totalMarks + ' (' + r.percentage + '%)', inline: true },
+      { name: 'Status', value: r.submissionStatus, inline: true }
+    ];
+    if (r.sneakOuts !== null && r.sneakOuts !== undefined) fields.push({ name: 'Sneak-Outs', value: r.sneakOuts + '/' + (r.maxSneakOuts || CFG.DEFAULT_MAX_SNEAK_OUTS), inline: true });
+    if (r.contactEmail) fields.push({ name: 'Email', value: r.contactEmail, inline: true });
+    return { title: 'Examination submitted', color: r.percentage >= 40 ? 0x059669 : 0xd97706, fields: fields, timestamp: r.submittedAt };
   },
   post(url, payload) {
     let last = 'unknown';
@@ -1563,15 +2278,14 @@ const Discord = {
     }
     return { ok: false, permanent: false, error: last };
   },
-  /** Fire-and-queue: never throws, never blocks an accepted result. */
   notify(kind, embed, dedupeKey) {
     try {
       if (Config.get().notificationsEnabled === false) return { skipped: 'disabled' };
       if (dedupeKey && Cache.get('ND_' + dedupeKey)) return { skipped: 'duplicate' };
       const url = Discord.hookFor(kind);
       if (!url) return { skipped: 'not-configured' };
-      embed.footer = { text: CFG.APP_NAME };
-      const res = Discord.post(url, { username: CFG.APP_NAME, embeds: [embed] });
+      embed.footer = { text: Config.portalSettings().appName || CFG.APP_NAME };
+      const res = Discord.post(url, { username: Config.portalSettings().appName || CFG.APP_NAME, embeds: [embed] });
       if (res.ok) { if (dedupeKey) Cache.put('ND_' + dedupeKey, '1', 21600); return { delivered: true }; }
       Discord.enqueue(kind, embed, dedupeKey, res.error, res.permanent);
       return { queued: true };
@@ -1616,8 +2330,8 @@ const Backup = {
     return it.hasNext() ? it.next() : root.createFolder('Backups');
   },
   create(kind, actor, auto) {
-    const scopes = { full: BACKUP_STORES, config: ['config'], students: ['students'], drafts: ['tests'], results: [] };
-    if (!scopes[kind]) throw new ApiError('BAD_INPUT', 'kind must be full, config, students, drafts or results.');
+    const scopes = { full: BACKUP_STORES, config: ['config'], students: ['students'], drafts: ['tests'], results: [], extensions: ['extensions'] };
+    if (!scopes[kind]) throw new ApiError('BAD_INPUT', 'kind must be full, config, students, drafts, extensions, or results.');
     const payload = { meta: { backupId: U.shortId('BKP'), kind: kind, createdAt: U.nowIso(), createdBy: actor.id, auto: !!auto, app: CFG.APP_NAME, version: CFG.VERSION }, stores: {}, results: null };
     scopes[kind].forEach(function (n) { payload.stores[n] = Store.readEnvelope(n); });
     if (kind === 'full' || kind === 'results') payload.results = Ledger.rows();
@@ -1656,7 +2370,7 @@ const Backup = {
     if (opts.confirm !== 'RESTORE ' + backupId) throw new ApiError('CONFIRM_REQUIRED', 'Type exactly "RESTORE ' + backupId + '" to confirm. This overwrites current data.', 400);
     const v = Backup.validate(backupId);
     if (!v.valid) throw new ApiError('BACKUP_INVALID', 'Backup failed validation: ' + v.problems.join('; '), 422);
-    const pre = Backup.create('full', actor, false);                      // protection against accidental overwrite
+    const pre = Backup.create('full', actor, false);
     const p = JSON.parse(Backup.load(backupId));
     const want = (opts.stores && opts.stores.length ? opts.stores : Object.keys(p.stores || {})).filter(function (n) { return n !== 'admins' || opts.includeAdmins === true; });
     want.forEach(function (n) { if (!p.stores[n]) throw new ApiError('BAD_INPUT', 'Backup has no store ' + n); });
@@ -1692,7 +2406,13 @@ const Backup = {
 
 /* ACCOUNTS (administrators) */
 const Accounts = {
-  publicView(a) { return { adminId: a.adminId, username: a.username, displayName: a.displayName, role: a.role, active: a.active, createdAt: a.createdAt, lastLoginAt: a.lastLoginAt || null }; },
+  publicView(a) {
+    return {
+      adminId: a.adminId, username: a.username, displayName: a.displayName, role: a.role,
+      active: a.active, createdAt: a.createdAt, lastLoginAt: a.lastLoginAt || null,
+      contactEmail: a.contactEmail || '', meta: a.meta || null
+    };
+  },
   activeSupers(list, exceptId) { return list.filter(function (a) { return a.role === ROLE.SUPER_ADMIN && a.active && a.adminId !== exceptId; }).length; },
   handle(ctx) {
     const d = ctx.data; const op = d.op || 'list';
@@ -1700,10 +2420,11 @@ const Accounts = {
     if (op === 'create') {
       const un = V.username(d.username), role = V.oneOf(d.role || ROLE.ADMIN, [ROLE.ADMIN, ROLE.SUPER_ADMIN], 'role');
       const pw = V.password(d.password, CFG.ADMIN_PW_MIN_LEN), name = V.str(d.displayName || un, 'displayName', 1, 60);
+      const email = d.contactEmail ? V.email(d.contactEmail) : '';
       const cred = Passwords.create(pw);
       const a = Store.mutate('admins', function (data) {
         if (data.admins.some(function (x) { return x.username === un; })) throw new ApiError('DUPLICATE_USER', 'Username already exists.', 409);
-        const x = { adminId: U.shortId('ADM'), username: un, displayName: name, role: role, active: true, cred: cred, sessionEpoch: 0, createdAt: U.nowIso(), createdBy: ctx.session.id };
+        const x = { adminId: U.shortId('ADM'), username: un, displayName: name, role: role, active: true, contactEmail: email, cred: cred, sessionEpoch: 0, createdAt: U.nowIso(), createdBy: ctx.session.id };
         data.admins.push(x); return x;
       });
       Audit.log(ctx.session, 'account.create', a.adminId, 'OK', un + ' ' + role);
@@ -1711,6 +2432,21 @@ const Accounts = {
       return Accounts.publicView(a);
     }
     const id = V.str(d.adminId, 'adminId', 3, 40);
+    if (op === 'update') {
+      const name = d.displayName !== undefined ? V.str(d.displayName, 'displayName', 1, 60) : null;
+      const email = d.contactEmail !== undefined ? (d.contactEmail ? V.email(d.contactEmail) : '') : undefined;
+      const meta = d.meta !== undefined ? U.safeObject(d.meta, CFG.MAX_META_CHARS, 'meta') : undefined;
+      const a = Store.mutate('admins', function (data) {
+        const x = data.admins.filter(function (y) { return y.adminId === id; })[0];
+        if (!x) throw new ApiError('NOT_FOUND', 'Account not found.', 404);
+        if (name !== null) x.displayName = name;
+        if (email !== undefined) x.contactEmail = email;
+        if (meta !== undefined) x.meta = Object.assign({}, x.meta || {}, meta || {});
+        return x;
+      });
+      Audit.log(ctx.session, 'account.update', id, 'OK', '');
+      return Accounts.publicView(a);
+    }
     if (op === 'setRole' || op === 'setActive') {
       if (id === ctx.session.id) throw new ApiError('SELF_CHANGE', 'You cannot change your own role or status.', 409);
     }
@@ -1749,6 +2485,43 @@ const Accounts = {
   }
 };
 
+/* GENERIC FUTURE-PROOF EXTENSIONS STORE (persisted in Drive extensions.json, included in backups) */
+const Extensions = {
+  handle(ctx) {
+    const d = ctx.data; const op = d.op || 'list';
+    if (op === 'list') {
+      const ns = Store.read('extensions').namespaces || {};
+      return { namespaces: Object.keys(ns).sort().map(function (k) { return { namespace: k, updatedAt: ns[k].updatedAt || null, updatedBy: ns[k].updatedBy || null }; }) };
+    }
+    const key = V.namespace(d.namespace);
+    if (op === 'get') {
+      const ns = Store.read('extensions').namespaces || {};
+      const entry = ns[key] || null;
+      return { namespace: key, value: entry ? entry.value : null, updatedAt: entry ? entry.updatedAt : null };
+    }
+    if (op === 'set') {
+      Perm.require(ctx.session, 'super');
+      const val = U.safeObject(d.value, CFG.MAX_EXTENSION_CHARS, 'value');
+      const now = U.nowIso();
+      Store.mutate('extensions', function (data) {
+        if (!data.namespaces || typeof data.namespaces !== 'object') data.namespaces = {};
+        data.namespaces[key] = { value: val, updatedAt: now, updatedBy: ctx.session.id };
+      });
+      Audit.log(ctx.session, 'extensions.set', key, 'OK', '');
+      return { namespace: key, saved: true, updatedAt: now };
+    }
+    if (op === 'delete') {
+      Perm.require(ctx.session, 'super');
+      Store.mutate('extensions', function (data) {
+        if (data.namespaces) delete data.namespaces[key];
+      });
+      Audit.log(ctx.session, 'extensions.delete', key, 'OK', '');
+      return { namespace: key, deleted: true };
+    }
+    throw new ApiError('BAD_OP', 'Unknown operation.');
+  }
+};
+
 /* 31. SYSTEM HEALTH + INTEGRATION SETTINGS + DASHBOARD */
 const Health = {
   integrations(deep) {
@@ -1756,25 +2529,38 @@ const Health = {
       github: { tokenConfigured: !!Props.get('GITHUB_TOKEN'), repo: Config.github().owner + '/' + Config.github().repo, branch: Config.github().branch },
       discord: { submission: !!Props.get('DISCORD_SUBMISSION_WEBHOOK'), security: !!Props.get('DISCORD_SECURITY_WEBHOOK'), system: !!Props.get('DISCORD_SYSTEM_WEBHOOK') },
       drive: { configured: !!Props.get('ROOT_FOLDER_ID'), ok: false }, sheets: { configured: !!Props.get('RESULTS_SHEET_ID'), ok: false },
+      firebase: { projectId: Firebase.projectId(), apiKeyConfigured: !!Firebase.apiKey(), ok: !!(Firebase.projectId() && Firebase.apiKey()) },
       scheduler: { lastTickAt: Props.get('LAST_TICK_AT') || null, triggersCount: (function () { try { return ScriptApp.getProjectTriggers().length; } catch (e) { return null; } })() }
     };
     try { Store.folder().getName(); out.drive.ok = true; } catch (e) { out.drive.error = 'unreachable'; }
     try { Ledger.ss().getName(); out.sheets.ok = true; } catch (e) { out.sheets.error = 'unreachable'; }
     if (deep && out.github.tokenConfigured) { try { out.github.check = Github.check(); } catch (e) { out.github.check = { ok: false, error: e.code }; } }
+    if (deep && out.firebase.apiKeyConfigured) { try { out.firebase.check = Firebase.check(); out.firebase.ok = out.firebase.check.ok; } catch (e) { out.firebase.check = { ok: false }; } }
     return out;
   },
   dashboard() {
     const students = Store.read('students').students, tests = Store.read('tests').tests, sch = Store.read('schedules').schedules, pubs = Store.read('publications').publications;
-    return { totals: { students: students.length, activeStudents: students.filter(function (s) { return s.active; }).length, examinations: tests.length,
-        draftTests: tests.filter(function (t) { return t.status === 'DRAFT'; }).length, scheduledTests: sch.filter(function (s) { return s.status === 'SCHEDULED'; }).length,
-        publishedTests: pubs.filter(function (p) { return p.status === 'PUBLISHED'; }).length, completedExaminations: sch.filter(function (s) { return s.status === 'CLOSED' || s.status === 'ARCHIVED'; }).length,
-        submissions: Ledger.count() },
-      recentActivity: Audit.recent(10), integrations: Health.integrations(false), status: 'OK', serverTime: U.nowIso(), version: CFG.VERSION };
+    const linkedEmailTotal = students.reduce(function (acc, s) { return acc + (Array.isArray(s.linkedEmails) ? s.linkedEmails.length : 0); }, 0);
+    return {
+      totals: {
+        students: students.length, activeStudents: students.filter(function (s) { return s.active; }).length,
+        linkedEmails: linkedEmailTotal, examinations: tests.length,
+        draftTests: tests.filter(function (t) { return t.status === 'DRAFT'; }).length,
+        scheduledTests: sch.filter(function (s) { return s.status === 'SCHEDULED'; }).length,
+        publishedTests: pubs.filter(function (p) { return p.status === 'PUBLISHED'; }).length,
+        completedExaminations: sch.filter(function (s) { return s.status === 'CLOSED' || s.status === 'ARCHIVED'; }).length,
+        submissions: Ledger.count()
+      },
+      recentActivity: Audit.recent(10), integrations: Health.integrations(false),
+      portalSettings: Config.portalSettings(), capabilities: CAPABILITIES,
+      status: 'OK', serverTime: U.nowIso(), version: CFG.VERSION
+    };
   },
   handleIntegrations(ctx) {
     const d = ctx.data; const op = d.op || 'status';
     if (op === 'status') return Health.integrations(d.deep === true);
     if (op === 'testGithub') { const r = Github.check(); Store.mutate('config', function (c) { c.health.github = { ok: r.ok, at: r.at }; }); Audit.log(ctx.session, 'integration.testGithub', 'github', r.ok ? 'OK' : 'FAIL', ''); return r; }
+    if (op === 'testFirebase') { const r = Firebase.check(); Audit.log(ctx.session, 'integration.testFirebase', Firebase.projectId(), r.ok ? 'OK' : 'WARN', ''); return r; }
     if (op === 'testDiscord') { const r = Discord.test(V.oneOf(d.kind || 'system', ['submission', 'security', 'system'], 'kind')); Audit.log(ctx.session, 'integration.testDiscord', d.kind || 'system', r.ok ? 'OK' : 'FAIL', ''); return r; }
     if (op === 'update') {
       Perm.require(ctx.session, 'super');
@@ -1787,21 +2573,36 @@ const Health = {
       Audit.log(ctx.session, 'integration.update', 'config', 'OK', Object.keys(patch).join(','));
       return Health.integrations(false);
     }
-    throw new ApiError('BAD_OP', 'Unknown operation. (Secrets are set only in Script Properties.)');
+    throw new ApiError('BAD_OP', 'Unknown operation.');
   },
   handleSystem(ctx) {
     const d = ctx.data; const op = d.op || 'get';
     if (op === 'health') return Health.integrations(d.deep === true);
-    if (op === 'get') { const c = Config.get(); return { publishLeadMin: c.publishLeadMin, notificationsEnabled: c.notificationsEnabled, defaultInstructions: c.defaultInstructions, timezone: CFG.TZ, version: CFG.VERSION }; }
+    if (op === 'get') {
+      const c = Config.get();
+      return {
+        publishLeadMin: c.publishLeadMin, notificationsEnabled: c.notificationsEnabled,
+        defaultInstructions: c.defaultInstructions, portalSettings: Config.portalSettings(),
+        capabilities: CAPABILITIES, timezone: CFG.TZ, version: CFG.VERSION
+      };
+    }
     if (op === 'update') {
       Perm.require(ctx.session, 'super');
       const patch = {};
       if (d.publishLeadMin !== undefined) patch.publishLeadMin = V.int(d.publishLeadMin, 'publishLeadMin', 5, 240);
       if (d.notificationsEnabled !== undefined) patch.notificationsEnabled = d.notificationsEnabled === true;
       if (d.defaultInstructions !== undefined) patch.defaultInstructions = V.str(d.defaultInstructions, 'defaultInstructions', 0, 2000);
+      if (d.portalSettings !== undefined) {
+        const incoming = U.safeObject(d.portalSettings, CFG.MAX_SETTINGS_CHARS, 'portalSettings') || {};
+        if (incoming.maxSneakOuts !== undefined) incoming.maxSneakOuts = V.int(incoming.maxSneakOuts, 'maxSneakOuts', 1, 20);
+        if (incoming.maxLinkedEmails !== undefined) incoming.maxLinkedEmails = V.int(incoming.maxLinkedEmails, 'maxLinkedEmails', 1, 10);
+        const cur = Config.portalSettings();
+        patch.portalSettings = Object.assign({}, cur, incoming);
+      }
+      if (d.resetPortalSettings === true) patch.portalSettings = U.clone(DEFAULT_PORTAL_SETTINGS);
       Store.mutate('config', function (c) { Object.assign(c, patch); });
       Audit.log(ctx.session, 'system.update', 'config', 'OK', Object.keys(patch).join(','));
-      return { updated: Object.keys(patch) };
+      return { updated: Object.keys(patch), portalSettings: Config.portalSettings(), capabilities: CAPABILITIES };
     }
     throw new ApiError('BAD_OP', 'Unknown operation.');
   }
@@ -1824,9 +2625,13 @@ const Out = {
 const Router = {
   table() {
     return {
-      'system/ping':               { role: 'public',  h: function (c) { return { app: CFG.APP_NAME, version: CFG.VERSION, serverTime: U.nowIso(), timezone: CFG.TZ, echo: c.data.echo === undefined ? null : String(c.data.echo).slice(0, 200) }; } },
+      'system/ping':               { role: 'public',  h: function (c) { return { app: Config.portalSettings().appName || CFG.APP_NAME, version: CFG.VERSION, serverTime: U.nowIso(), timezone: CFG.TZ, capabilities: CAPABILITIES, portalSettings: Config.portalSettings(), echo: c.data.echo === undefined ? null : String(c.data.echo).slice(0, 200) }; } },
+      'system/config':             { role: 'public',  h: function () { return { version: CFG.VERSION, timezone: CFG.TZ, capabilities: CAPABILITIES, portalSettings: Config.portalSettings() }; } },
       'auth/student/login':        { role: 'public',  h: function (c) { return Auth.studentLogin(c.data); } },
+      'auth/student/emailLookup':  { role: 'public',  h: function (c) { return Auth.emailLookup(c.data); } },
       'auth/admin/login':          { role: 'public',  h: function (c) { return Auth.adminLogin(c.data); } },
+      'auth/firebase/exchange':    { role: 'public',  h: function (c) { return Auth.firebaseExchange(c.data); } },
+      'auth/google/verify':        { role: 'any',     h: function (c) { return Auth.verifyGoogle(c); }, mutating: true },
       'auth/session':              { role: 'any',     h: function (c) { return Auth.session(c); } },
       'auth/student/logout':       { role: 'student', h: function (c) { return Auth.logout(c); }, mutating: true },
       'auth/admin/logout':         { role: 'admin',   h: function (c) { return Auth.logout(c); }, mutating: true },
@@ -1837,19 +2642,20 @@ const Router = {
       'student/examinations/submit': { role: 'student', h: function (c) { return Submissions.submit(c); }, mutating: true },
       'student/results':           { role: 'student', h: function (c) { return Submissions.myResults(c); } },
       'admin/dashboard':           { role: 'admin',   h: function () { return Health.dashboard(); } },
-      'admin/students':            { role: 'admin',   h: function (c) { return Students.handle(c); }, mutatingOps: ['create', 'update', 'setActive', 'resetPassword', 'import'] },
-      'admin/tests':               { role: 'admin',   h: function (c) { return Tests.handle(c); }, mutatingOps: ['save', 'validate', 'archive'] },
+      'admin/students':            { role: 'admin',   h: function (c) { return Students.handle(c); }, mutatingOps: ['create', 'update', 'setActive', 'resetPassword', 'import', 'linkEmail', 'unlinkEmail', 'bulkImportEmails'] },
+      'admin/tests':               { role: 'admin',   h: function (c) { return Tests.handle(c); }, mutatingOps: ['save', 'clone', 'validate', 'archive'] },
       'admin/tests/validate':      { role: 'admin',   h: function (c) { c.data.op = 'validate'; return Tests.handle(c); }, mutating: true },
       'admin/tests/publish':       { role: 'admin',   h: function (c) { return Publisher.handle(c); }, mutatingOps: ['publish'] },
-      'admin/schedules':           { role: 'admin',   h: function (c) { return Schedules.handle(c); }, mutatingOps: ['create', 'reschedule', 'setEnabled', 'cancel', 'closeNow', 'archive'] },
-      'admin/results':             { role: 'admin',   h: function (c) { return Results.handle(c); } },
+      'admin/schedules':           { role: 'admin',   h: function (c) { return Schedules.handle(c); }, mutatingOps: ['create', 'reschedule', 'update', 'setEnabled', 'cancel', 'closeNow', 'archive'] },
+      'admin/results':             { role: 'admin',   h: function (c) { return Results.handle(c); }, mutatingOps: ['annotate'] },
       'admin/analytics':           { role: 'admin',   h: function (c) { return Analytics.compute(c.data); } },
       'admin/exports':             { role: 'admin',   h: function (c) { return Exports.handle(c); } },
       'admin/integrations':        { role: 'admin',   h: function (c) { return Health.handleIntegrations(c); }, mutatingOps: ['update'] },
       'admin/system':              { role: 'admin',   h: function (c) { return Health.handleSystem(c); }, mutatingOps: ['update'] },
       'admin/audit-logs':          { role: 'admin',   h: function (c) { return { entries: Audit.recent(Math.min(500, Number(c.data.limit) || 100), c.session.role === ROLE.SUPER_ADMIN ? null : c.session.id), scope: c.session.role === ROLE.SUPER_ADMIN ? 'all' : 'own' }; } },
       'admin/backups':             { role: 'super',   h: function (c) { return Backup.handle(c); }, mutatingOps: ['create', 'restore'] },
-      'admin/accounts':            { role: 'super',   h: function (c) { return Accounts.handle(c); }, mutatingOps: ['create', 'setRole', 'setActive', 'revokeSessions', 'resetPassword'] }
+      'admin/accounts':            { role: 'super',   h: function (c) { return Accounts.handle(c); }, mutatingOps: ['create', 'update', 'setRole', 'setActive', 'revokeSessions', 'resetPassword'] },
+      'admin/extensions':          { role: 'admin',   h: function (c) { return Extensions.handle(c); }, mutatingOps: ['set', 'delete'] }
     };
   },
   handle(body, requestId, token) {
@@ -1857,7 +2663,7 @@ const Router = {
     const route = Router.table()[body.action];
     if (!route) throw new ApiError('UNKNOWN_ACTION', 'Unknown action.', 404);
     const data = (body.data && typeof body.data === 'object') ? body.data : {};
-    Rate.hit('g_' + (route.role === 'public' ? body.action : 'auth'), route.role === 'public' ? 240 : 2000, 60);   // coarse global flood guard
+    Rate.hit('g_' + (route.role === 'public' ? body.action : 'auth'), route.role === 'public' ? 240 : 2000, 60);
     let session = null;
     if (route.role !== 'public') {
       session = Session.resolve(token);
@@ -1866,7 +2672,7 @@ const Router = {
     }
     const ctx = { data: data, session: session, requestId: requestId, token: token };
     const mutating = route.mutating || (route.mutatingOps && route.mutatingOps.indexOf(data.op || '') >= 0);
-    if (mutating && session) {                                  // duplicate / replayed request protection
+    if (mutating && session) {
       const rk = 'RQ_' + session.tokenHash.slice(0, 16) + '_' + requestId;
       const prior = Cache.get(rk);
       if (prior) { try { const p = JSON.parse(prior); if (p.state === 'done') return p.result; } catch (e) { /* fall through */ } throw new ApiError('DUPLICATE_REQUEST', 'This request is already being processed.', 409); }
@@ -1901,11 +2707,67 @@ function doGet(e) {
     const p = (e && e.parameter) || {};
     reqId = V.requestId(p.requestId || ('get_' + Utilities.getUuid().replace(/-/g, '').slice(0, 16)));
     if (p.action !== 'ping') throw new ApiError('METHOD_NOT_ALLOWED', 'GET supports action=ping only. Use POST.', 405);
-    return Out.json(Out.ok({ app: CFG.APP_NAME, version: CFG.VERSION, serverTime: U.nowIso(), timezone: CFG.TZ, configured: !!(Props.get('ROOT_FOLDER_ID') && Props.get('PEPPER')) }, reqId));
+    const configured = !!(Props.get('ROOT_FOLDER_ID') && Props.get('PEPPER'));
+    return Out.json(Out.ok({
+      app: configured ? (Config.portalSettings().appName || CFG.APP_NAME) : CFG.APP_NAME,
+      version: CFG.VERSION, serverTime: U.nowIso(), timezone: CFG.TZ, configured: configured,
+      capabilities: CAPABILITIES,
+      portalSettings: configured ? Config.portalSettings() : U.clone(DEFAULT_PORTAL_SETTINGS)
+    }, reqId));
   } catch (err) { return Out.json(Out.fromError(err, reqId)); }
 }
 
-/* 32. INITIALIZATION  (run these from the Apps Script editor, in order) */
+/* 32. INITIALIZATION */
+/**
+ * ONE-CLICK SETUP & UPGRADE:
+ * Safe to run on both a brand-new project and when replacing an older Code.gs.
+ * Never deletes or overwrites existing students, tests, admins, or results.
+ */
+function setupEverything() {
+  const summary = { version: CFG.VERSION, infrastructure: false, schemaUpgraded: false, admins: 'skipped', triggers: false, warnings: [] };
+
+  // 1. Infrastructure (creates PEPPER, Drive folder, Results Sheet only if missing; ensures all JSON stores)
+  setupInfrastructure();
+  summary.infrastructure = true;
+
+  // 2. Schema upgrade (appends any new Submissions columns without shifting existing data; initializes config & extensions)
+  upgradeSchemaNow();
+  summary.schemaUpgraded = true;
+
+  // 3. Initial Admin Accounts (runs ONLY if no admins exist AND all 6 INIT_* Script Properties are present)
+  const existingAdmins = Store.read('admins', { fresh: true }).admins.length;
+  if (existingAdmins > 0) {
+    summary.admins = 'preserved (' + existingAdmins + ' existing)';
+  } else {
+    const props = PropertiesService.getScriptProperties();
+    const requiredKeys = [
+      'INIT_SUPERADMIN_USERNAME', 'INIT_SUPERADMIN_PASSWORD',
+      'INIT_ADMIN1_USERNAME', 'INIT_ADMIN1_PASSWORD',
+      'INIT_ADMIN2_USERNAME', 'INIT_ADMIN2_PASSWORD'
+    ];
+    const missing = requiredKeys.filter(function (k) { return !String(props.getProperty(k) || '').trim(); });
+    if (missing.length === 0) {
+      initializeSystem();
+      summary.admins = 'created (3 initial accounts; INIT_* properties removed)';
+    } else {
+      summary.admins = 'pending (add INIT_* Script Properties and re-run setupEverything)';
+      summary.warnings.push('Missing Script Properties for initial admin creation: ' + missing.join(', '));
+    }
+  }
+
+  // 4. Triggers (replaces old app triggers cleanly without duplicates)
+  try {
+    installTriggers();
+    summary.triggers = true;
+  } catch (e) {
+    summary.warnings.push('Trigger install failed: ' + U.scrub(e.message));
+  }
+
+  console.log('=== setupEverything() COMPLETE ===\n' + JSON.stringify(summary, null, 2));
+  if (summary.warnings.length > 0) console.warn('WARNINGS:\n- ' + summary.warnings.join('\n- '));
+  return summary;
+}
+
 function setupInfrastructure() {
   const props = PropertiesService.getScriptProperties();
   if (!props.getProperty('PEPPER')) props.setProperty('PEPPER', U.token() + U.token());
@@ -1919,16 +2781,15 @@ function setupInfrastructure() {
   const ss2 = Ledger.ss(); const def = ss2.getSheetByName('Sheet1'); if (def && ss2.getSheets().length > 1) ss2.deleteSheet(def);
   Object.keys(STORE_DEFAULTS).forEach(function (n) { Store.readEnvelope(n); });
   Backup.folder();
-  console.log('Infrastructure ready. Folder and sheet IDs are stored in Script Properties. Never share PEPPER.');
+  console.log('Infrastructure ready (v' + CFG.VERSION + '). Folder and sheet IDs are stored in Script Properties. Never share PEPPER.');
 }
 
-/** Before running: add Script Properties INIT_SUPERADMIN_USERNAME/_PASSWORD, INIT_ADMIN1_USERNAME/_PASSWORD, INIT_ADMIN2_USERNAME/_PASSWORD. They are deleted after use. */
 function initializeSystem() {
   if (Store.read('admins', { fresh: true }).admins.length > 0) throw new Error('Administrators already exist. initializeSystem() only runs on an empty system.');
   const defs = [['INIT_SUPERADMIN', ROLE.SUPER_ADMIN], ['INIT_ADMIN1', ROLE.ADMIN], ['INIT_ADMIN2', ROLE.ADMIN]];
   const made = defs.map(function (d) {
     const un = V.username(Props.req(d[0] + '_USERNAME')), pw = V.password(Props.req(d[0] + '_PASSWORD'), CFG.ADMIN_PW_MIN_LEN);
-    return { adminId: U.shortId('ADM'), username: un, displayName: un, role: d[1], active: true, cred: Passwords.create(pw), sessionEpoch: 0, createdAt: U.nowIso(), createdBy: 'init' };
+    return { adminId: U.shortId('ADM'), username: un, displayName: un, role: d[1], active: true, contactEmail: '', cred: Passwords.create(pw), sessionEpoch: 0, createdAt: U.nowIso(), createdBy: 'init' };
   });
   if (new Set(made.map(function (m) { return m.username; })).size !== 3) throw new Error('The three usernames must be different.');
   Store.mutate('admins', function (data) { made.forEach(function (m) { data.admins.push(m); }); });
@@ -1953,8 +2814,9 @@ function triggerDailyBackup() {
   catch (e) { console.error('backup: ' + U.scrub(e.message)); Discord.notify('system', { title: 'Automatic backup FAILED', color: 0xdc2626, description: U.scrub(e.message).slice(0, 200) }, 'bkfail_' + Time.istDay(Date.now())); }
 }
 
-/** Editor helpers: log non-secret results only. */
 function testGitHubConnection() { console.log(JSON.stringify(Github.check())); }
+function testFirebaseConnection() { console.log(JSON.stringify(Firebase.check())); }
 function testDiscordConnection() { ['submission', 'security', 'system'].forEach(function (k) { try { console.log(k + ': ' + JSON.stringify(Discord.test(k))); } catch (e) { console.log(k + ': ' + e.message); } }); }
 function runSyncNow() { console.log(JSON.stringify(Scheduler.tick())); }
 function verifyAllPublications() { Store.read('publications', { fresh: true }).publications.filter(function (p) { return p.status === 'PUBLISHED'; }).forEach(function (p) { console.log(p.publicationId + ': visible=' + Publisher.checkVisible(p)); }); }
+function upgradeSchemaNow() { Ledger.sheet('Submissions'); Ledger.sheet('Audit'); Store.readEnvelope('config'); Store.readEnvelope('extensions'); console.log('Schema upgraded cleanly to v' + CFG.VERSION + '.'); }

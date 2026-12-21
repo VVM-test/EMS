@@ -14,7 +14,7 @@ export const CONFIG = Object.freeze({
 
   // Single centralized backend endpoint
   GAS_API_URL:
-    'https://script.google.com/macros/s/AKfycbwx-Ws5aH0oSefjxyic7aJKy8GXdejYUEgDxYPizSNThi8f-sGnhIjs1G_6xj_c8XGs/exec',
+    'https://script.google.com/macros/s/AKfycbwgxN9e5c-tfL4v-i9taTZ5YrBvqkHOh5oBu-94gyyzpzqUFnS6xK2zS4UlDo48ClQj/exec',
 
   // Public read-only fallback base URL (server publication.baseUrl takes precedence)
   DEFAULT_PAGES_BASE_URL: 'https://vvm-test.github.io/DB-en/',
@@ -39,6 +39,20 @@ export const CONFIG = Object.freeze({
     FALLBACK_HTTPS_1: 'https://ipwho.is/',
     FALLBACK_HTTPS_2: 'https://ipapi.co/json/',
   }),
+
+  // Dual-Tier Cloud Architecture & Firebase Free-Tier Spark Plan optimization
+  STORAGE_TIERS: Object.freeze({
+    HOT_AUTH_FIRESTORE: 'Firebase Firestore Spark Tier (Auth, Session Security & Realtime Directory)',
+    COLD_HEAVY_DRIVE: 'Google Drive Unlimited (Test Banks, Papers, Backups & Offloaded Archives)',
+    LEDGER_SHEETS: 'Google Sheets (Immutable Submissions & Grading Ledger)',
+    EDGE_CDN_GITHUB: 'GitHub Pages (High-Concurrency Atomic Question Delivery)',
+  }),
+  FREE_TIER_LIMITS: Object.freeze({
+    DAILY_READS_LIMIT: 50000,
+    DAILY_WRITES_LIMIT: 20000,
+    MAX_FIRESTORE_BYTES: 1024 * 1024 * 1024, // 1 GiB
+    DEFAULT_CACHE_TTL_MS: 60000,
+  }),
 });
 
 export const DEFAULT_PORTAL_SETTINGS = Object.freeze({
@@ -58,6 +72,8 @@ export const DEFAULT_PORTAL_SETTINGS = Object.freeze({
   shortcutBlocker: true,
   devtoolsHeuristic: true,
   strictNoAnswers: true,
+  enableDriveOffload: true,
+  autoSyncDriveArchive: true,
   defaultStrategyNote: '',
 });
 
@@ -107,6 +123,14 @@ function sanitizePortalSettings(raw) {
       typeof saved.strictNoAnswers === 'boolean'
         ? saved.strictNoAnswers
         : DEFAULT_PORTAL_SETTINGS.strictNoAnswers,
+    enableDriveOffload:
+      typeof saved.enableDriveOffload === 'boolean'
+        ? saved.enableDriveOffload
+        : DEFAULT_PORTAL_SETTINGS.enableDriveOffload,
+    autoSyncDriveArchive:
+      typeof saved.autoSyncDriveArchive === 'boolean'
+        ? saved.autoSyncDriveArchive
+        : DEFAULT_PORTAL_SETTINGS.autoSyncDriveArchive,
     defaultStrategyNote: String(saved.defaultStrategyNote || '').trim(),
   };
 }

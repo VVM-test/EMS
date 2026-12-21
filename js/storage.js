@@ -5,7 +5,8 @@ export function loadSession() {
     const raw = window.localStorage.getItem(CONFIG.SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed?.token || !parsed?.expiresAt || !parsed?.role) return null;
+    const hasAuth = Boolean(parsed?.token || parsed?.firebaseUid || parsed?.authProvider === 'firebase');
+    if (!hasAuth || !parsed?.expiresAt || !parsed?.role) return null;
     if (Date.parse(parsed.expiresAt) <= Date.now()) {
       clearSession();
       return null;

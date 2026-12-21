@@ -330,14 +330,14 @@ export function mountTests(container, { token, isSuperAdmin, navigate }) {
           bodyHtml: qs.length
             ? qs
                 .map(
-                  (q) => `<div style="padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid #f1f5f9;">
+                  (q) => `<div style="padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--border);">
                     <div class="text-xs text-muted">Q${q.number} · ${esc(q.category)} · ${esc(q.type)}</div>
                     <div class="text-sm fw-500 mt-1">${esc(q.stem)}</div>
                     ${
                       Object.keys(q.options || {}).length
                         ? `<div class="grid-2 mt-2 text-xs" style="color:var(--text-secondary);">${Object.entries(q.options)
                             .sort(([a], [b]) => a.localeCompare(b))
-                            .map(([k, v]) => `<div><span class="mono fw-600" style="text-transform:uppercase;">${esc(k)})</span> ${esc(v)}</div>`)
+                            .map(([k, v]) => `<div><span class="mono fw-600">${esc(String(k).toUpperCase())})</span> ${esc(v)}</div>`)
                             .join('')}</div>`
                         : ''
                     }

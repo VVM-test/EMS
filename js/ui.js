@@ -25,6 +25,7 @@ export function loadingRowsHtml(count = 5) {
 export function emptyStateHtml(title, description, actionHtml = '') {
   return `
     <div class="empty-state">
+      <div class="empty-icon-box" aria-hidden="true">${ICONS.fileText()}</div>
       <div class="empty-title">${esc(title)}</div>
       <div class="empty-desc">${esc(description)}</div>
       ${actionHtml ? `<div class="mt-4">${actionHtml}</div>` : ''}
@@ -35,7 +36,7 @@ export function emptyStateHtml(title, description, actionHtml = '') {
 export function pageHeaderHtml({ kicker = '', title, description = '', actionsHtml = '' }) {
   return `
     <div class="page-header">
-      <div>
+      <div class="min-w-0">
         ${kicker ? `<div class="page-kicker">${esc(kicker)}</div>` : ''}
         <h1 class="page-title">${esc(title)}</h1>
         ${description ? `<p class="page-desc">${esc(description)}</p>` : ''}
@@ -54,9 +55,9 @@ export function paginationHtml(page, pageSize, total) {
     <div class="pagination-bar">
       <span class="tabular">Showing <strong style="color:var(--text)">${start}–${end}</strong> of <strong style="color:var(--text)">${total}</strong></span>
       <div class="flex items-center gap-2">
-        <button type="button" class="btn btn-ghost btn-xs" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>Previous</button>
-        <span class="tabular">Page ${page} of ${totalPages}</span>
-        <button type="button" class="btn btn-ghost btn-xs" data-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>Next</button>
+        <button type="button" class="btn btn-secondary btn-xs" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>${ICONS.chevronLeft('icon-sm')} Previous</button>
+        <span class="mono text-xs tabular" style="padding:0 4px;">${page} / ${totalPages}</span>
+        <button type="button" class="btn btn-secondary btn-xs" data-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''}>Next ${ICONS.chevronRight('icon-sm')}</button>
       </div>
     </div>
   `;

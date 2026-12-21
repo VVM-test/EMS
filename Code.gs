@@ -1,16 +1,15 @@
 /*************************************************
  * VVM ENTERPRISE LMS
- * COMPLETE GOOGLE APPS SCRIPT BACKEND  (single file: Code.gs — v1.3.0 Adaptable & Multi-Test)
+ * COMPLETE GOOGLE APPS SCRIPT BACKEND  (single file: Code.gs — v1.4.0 Firebase + Multi-Test)
  *
- * 100% BACKWARDS-COMPATIBLE WITH v1.2.0:
+ * 100% BACKWARDS-COMPATIBLE WITH v1.2.0 / v1.3.0:
  *   - Uses the exact same Drive folder, JSON envelopes (schemaVersion: 1),
  *     Script Properties, and first 19 columns of the Submissions sheet.
  *   - Auto-appends new Submissions header columns without touching old rows.
- *   - Adds extensible portalSettings, student linkedEmails (max 6 default),
- *     verified contactEmail, sneak-out & telemetry persistence, admin profile
- *     editing, Super Admin schedule editing, test cloning, and a generic
- *     namespaced `admin/extensions` store so future frontend upgrades work
- *     WITHOUT needing to redeploy Code.gs.
+ *   - Integrates Firebase Auth ID token verification (`auth/firebase/exchange`)
+ *     and Firestore REST sync for `gen-lang-client-0117488054`, alongside
+ *     portalSettings, student linkedEmails, verified contactEmail, telemetry,
+ *     and extensions store.
  *
  * TRANSPORT (see section 03)
  *   POST  <GAS_API_URL>   Content-Type: text/plain;charset=utf-8   (no CORS preflight)
@@ -26,10 +25,13 @@
 /* 01. APPLICATION CONFIGURATION */
 const CFG = Object.freeze({
   APP_NAME: 'VVM Enterprise LMS',
-  VERSION: '1.3.0',
+  VERSION: '1.4.0',
   SCHEMA_VERSION: 1,
   TZ: 'Asia/Kolkata',
   IST_OFFSET: '+05:30',
+  FIREBASE_PROJECT_ID: 'gen-lang-client-0117488054',
+  FIREBASE_API_KEY: 'AIzaSyCkqC9IKaDXkM32NS9OgIVos5EXDdhwiW4',
+  FIREBASE_BOOTSTRAP_SUPER_ADMINS: ['vishal@appmakers.work.gd'],
   GITHUB_OWNER: 'VVM-test',
   GITHUB_REPO: 'DB-en',
   GITHUB_BRANCH: 'main',
@@ -61,6 +63,8 @@ const CFG = Object.freeze({
 
 /* Capability flags advertised on system/ping & admin/system so frontends adapt automatically */
 const CAPABILITIES = Object.freeze([
+  'firebaseAuth',
+  'firestoreSync',
   'portalSettings',
   'linkedEmails',
   'googleVerify',
@@ -616,11 +620,142 @@ const Perm = {
   }
 };
 
+/* FIREBASE AUTH & FIRESTORE BRIDGE */
+const Firebase = {
+  projectId() { return Props.get('FIREBASE_PROJECT_ID') || CFG.FIREBASE_PROJECT_ID; },
+  apiKey() { return Props.get('FIREBASE_API_KEY') || CFG.FIREBASE_API_KEY; },
+  verifyIdToken(idToken) {
+    const tok = V.str(String(idToken || ''), 'idToken', 50, 8192);
+    const key = Firebase.apiKey();
+    if (!key) throw new ApiError('NOT_CONFIGURED', 'Firebase API key is not configured.', 503);
+    const url = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(key);
+    const r = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ idToken: tok }),
+      muteHttpExceptions: true
+    });
+    const code = r.getResponseCode();
+    let body = {};
+    try { body = JSON.parse(r.getContentText() || '{}'); } catch (e) { body = {}; }
+    if (code < 200 || code >= 300 || !Array.isArray(body.users) || !body.users[0]) {
+      const msg = (body.error && body.error.message) ? String(body.error.message) : ('HTTP ' + code);
+      throw new ApiError('FIREBASE_INVALID_TOKEN', 'Invalid or expired Firebase session (' + msg + ').', 401);
+    }
+    const u = body.users[0];
+    if (u.disabled) throw new ApiError('ACCOUNT_DISABLED', 'This Firebase user account is disabled.', 403);
+    return {
+      uid: String(u.localId || ''),
+      email: U.normEmail(u.email || ''),
+      emailVerified: Boolean(u.emailVerified),
+      displayName: String(u.displayName || '').trim(),
+      photoUrl: String(u.photoUrl || ''),
+      providerIds: Array.isArray(u.providerUserInfo) ? u.providerUserInfo.map(function (p) { return p.providerId; }) : []
+    };
+  },
+  decodeValue(val) {
+    if (!val || typeof val !== 'object') return null;
+    if ('stringValue' in val) return val.stringValue;
+    if ('booleanValue' in val) return Boolean(val.booleanValue);
+    if ('integerValue' in val) return Number(val.integerValue);
+    if ('doubleValue' in val) return Number(val.doubleValue);
+    if ('timestampValue' in val) return val.timestampValue;
+    if ('nullValue' in val) return null;
+    if ('arrayValue' in val) {
+      const arr = val.arrayValue && Array.isArray(val.arrayValue.values) ? val.arrayValue.values : [];
+      return arr.map(function (item) { return Firebase.decodeValue(item); });
+    }
+    if ('mapValue' in val) {
+      return Firebase.decodeFields((val.mapValue && val.mapValue.fields) || {});
+    }
+    return null;
+  },
+  decodeFields(fields) {
+    const out = {};
+    if (!fields || typeof fields !== 'object') return out;
+    Object.keys(fields).forEach(function (k) {
+      out[k] = Firebase.decodeValue(fields[k]);
+    });
+    return out;
+  },
+  firestoreDoc(col, docId, idToken) {
+    if (!col || !docId) return null;
+    const url = 'https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(Firebase.projectId()) +
+      '/databases/(default)/documents/' + encodeURIComponent(col) + '/' + encodeURIComponent(docId);
+    const opts = { method: 'get', muteHttpExceptions: true };
+    if (idToken) opts.headers = { Authorization: 'Bearer ' + idToken };
+    try {
+      const r = UrlFetchApp.fetch(url, opts);
+      if (r.getResponseCode() !== 200) return null;
+      const parsed = JSON.parse(r.getContentText() || '{}');
+      return Firebase.decodeFields(parsed.fields || {});
+    } catch (e) {
+      return null;
+    }
+  },
+  findFirestoreAccount(fbUser, idToken) {
+    if (!fbUser || !fbUser.uid) return null;
+    if (fbUser.email && fbUser.emailVerified) {
+      const link = Firebase.firestoreDoc('email_links', U.sha256Hex(fbUser.email), idToken);
+      if (link && link.ownerType === 'ADMIN' && link.ownerId) {
+        const adm = Firebase.firestoreDoc('admins', link.ownerId, idToken);
+        if (adm) return { type: 'admin', doc: adm };
+      }
+      if (link && link.ownerType === 'STUDENT' && link.ownerId) {
+        const stu = Firebase.firestoreDoc('students', link.ownerId, idToken);
+        if (stu) return { type: 'student', doc: stu };
+      }
+    }
+    const uDoc = Firebase.firestoreDoc('users', fbUser.uid, idToken);
+    if (uDoc && uDoc.accountType === 'admin' && uDoc.accountId) {
+      const adm2 = Firebase.firestoreDoc('admins', uDoc.accountId, idToken);
+      if (adm2) return { type: 'admin', doc: adm2 };
+    }
+    if (uDoc && uDoc.accountType === 'student' && uDoc.accountId) {
+      const stu2 = Firebase.firestoreDoc('students', uDoc.accountId, idToken);
+      if (stu2) return { type: 'student', doc: stu2 };
+    }
+    return null;
+  },
+  check() {
+    const pid = Firebase.projectId();
+    const key = Firebase.apiKey();
+    const res = { ok: false, projectId: pid, apiKeyConfigured: !!key, authOk: false, firestoreReachable: false, firestoreRulesPending: false, at: U.nowIso() };
+    if (!pid || !key) { res.error = 'Missing Firebase configuration.'; return res; }
+    try {
+      const ar = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=' + encodeURIComponent(key), {
+        method: 'post', contentType: 'application/json',
+        payload: JSON.stringify({ identifier: 'probe@example.com', continueUri: 'https://localhost' }),
+        muteHttpExceptions: true
+      });
+      res.authOk = ar.getResponseCode() === 200;
+    } catch (e) {
+      res.authError = U.scrub(e.message);
+    }
+    try {
+      const fr = UrlFetchApp.fetch('https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(pid) + '/databases/(default)/documents/test/connection', {
+        method: 'get', muteHttpExceptions: true
+      });
+      const code = fr.getResponseCode();
+      res.firestoreReachable = code === 200 || code === 404 || code === 403;
+      res.firestoreRulesPending = code === 403;
+    } catch (e) {
+      res.firestoreError = U.scrub(e.message);
+    }
+    res.ok = res.authOk && res.firestoreReachable;
+    return res;
+  }
+};
+
 /* 06. AUTHENTICATION */
 const Auth = {
   studentLogin(d) {
     const roll = V.roll(d.rollNumber);
     const pw = V.str(String(d.password === undefined ? '' : d.password), 'password', 1, 128);
+    let verifiedUid = '';
+    if (d.idToken) {
+      try { verifiedUid = Firebase.verifyIdToken(d.idToken).uid; } catch (e) { verifiedUid = ''; }
+    }
     Throttle.check('stu', roll);
     const s = Store.read('students').students.filter(function (x) { return x.rollNumber.toLowerCase() === roll.toLowerCase(); })[0];
     const dummy = { salt: 'x'.repeat(32), iter: CFG.PW_ITERATIONS, hash: 'x' };
@@ -634,7 +769,11 @@ const Auth = {
     Throttle.clear('stu', roll);
     const fresh = Store.mutate('students', function (data) {
       const x = data.students.filter(function (y) { return y.studentId === s.studentId; })[0];
-      if (x) { x.lastLoginAt = U.nowIso(); return x; }
+      if (x) {
+        x.lastLoginAt = U.nowIso();
+        if (verifiedUid) x.firebaseUid = verifiedUid;
+        return x;
+      }
       return s;
     });
     const ses = Session.create('student', fresh);
@@ -644,6 +783,10 @@ const Auth = {
   adminLogin(d) {
     const un = V.username(d.username);
     const pw = V.str(String(d.password === undefined ? '' : d.password), 'password', 1, 128);
+    let verifiedUid = '';
+    if (d.idToken) {
+      try { verifiedUid = Firebase.verifyIdToken(d.idToken).uid; } catch (e) { verifiedUid = ''; }
+    }
     Throttle.check('adm', un);
     const a = Store.read('admins').admins.filter(function (x) { return x.username === un; })[0];
     const dummy = { salt: 'x'.repeat(32), iter: CFG.PW_ITERATIONS, hash: 'x' };
@@ -658,16 +801,189 @@ const Auth = {
     Throttle.clear('adm', un);
     const fresh = Store.mutate('admins', function (data) {
       const x = data.admins.filter(function (y) { return y.adminId === a.adminId; })[0];
-      if (x) { x.lastLoginAt = U.nowIso(); return x; }
+      if (x) {
+        x.lastLoginAt = U.nowIso();
+        if (verifiedUid) x.firebaseUid = verifiedUid;
+        return x;
+      }
       return a;
     });
     const ses = Session.create('admin', fresh);
     Audit.log({ type: 'admin', id: a.adminId }, 'auth.admin.login', un, 'OK', '');
     return { token: ses.token, expiresAt: ses.expiresAt, user: Accounts.publicView(fresh) };
   },
+  firebaseExchange(d) {
+    const fb = Firebase.verifyIdToken(d.idToken);
+    Throttle.check('fb', fb.uid);
+    const isSynthetic = /\.vvm-lms\.local$/i.test(fb.email);
+    const mode = String(d.mode || '').toLowerCase();
+    const isVerifiedRealEmail = Boolean(fb.email && fb.emailVerified && !isSynthetic);
+
+    // 1. Check Admin match (only verified real Google email or previously bound firebaseUid)
+    if (mode !== 'student') {
+      let matchedAdmin = Store.read('admins').admins.filter(function (a) {
+        if (a.firebaseUid && a.firebaseUid === fb.uid) return true;
+        return isVerifiedRealEmail && a.contactEmail && U.normEmail(a.contactEmail) === fb.email;
+      })[0] || null;
+
+      if (!matchedAdmin && isVerifiedRealEmail && CFG.FIREBASE_BOOTSTRAP_SUPER_ADMINS.indexOf(fb.email) >= 0) {
+        matchedAdmin = Store.mutate('admins', function (data) {
+          const existing = data.admins.filter(function (a) {
+            return U.normEmail(a.contactEmail) === fb.email || a.role === ROLE.SUPER_ADMIN;
+          })[0];
+          if (existing) {
+            if (!existing.contactEmail) existing.contactEmail = fb.email;
+            existing.firebaseUid = fb.uid;
+            return existing;
+          }
+          const baseUn = fb.email.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'superadmin';
+          const adm = {
+            adminId: U.shortId('ADM'),
+            username: baseUn,
+            displayName: fb.displayName || baseUn,
+            role: ROLE.SUPER_ADMIN,
+            active: true,
+            contactEmail: fb.email,
+            cred: Passwords.create(Passwords.generate() + Passwords.generate()),
+            firebaseUid: fb.uid,
+            sessionEpoch: 0,
+            createdAt: U.nowIso(),
+            createdBy: 'firebase_bootstrap'
+          };
+          data.admins.push(adm);
+          return adm;
+        });
+      }
+
+      if (!matchedAdmin && isVerifiedRealEmail) {
+        const fsAcc = Firebase.findFirestoreAccount(fb, d.idToken);
+        if (fsAcc && fsAcc.type === 'admin' && fsAcc.doc && fsAcc.doc.active !== false) {
+          const fd = fsAcc.doc;
+          matchedAdmin = Store.mutate('admins', function (data) {
+            const byId = data.admins.filter(function (a) { return a.adminId === fd.adminId || a.username === fd.username; })[0];
+            if (byId) {
+              if (!byId.contactEmail) byId.contactEmail = fb.email;
+              byId.firebaseUid = fb.uid;
+              return byId;
+            }
+            const createdAdm = {
+              adminId: fd.adminId || U.shortId('ADM'),
+              username: V.username(fd.username || fb.email.split('@')[0]),
+              displayName: String(fd.displayName || fd.username || fb.displayName || 'Admin').slice(0, 60),
+              role: fd.role === ROLE.SUPER_ADMIN ? ROLE.SUPER_ADMIN : ROLE.ADMIN,
+              active: fd.active !== false,
+              contactEmail: fb.email,
+              cred: Passwords.create(Passwords.generate() + Passwords.generate()),
+              firebaseUid: fb.uid,
+              sessionEpoch: 0,
+              createdAt: U.nowIso(),
+              createdBy: 'firestore_sync'
+            };
+            data.admins.push(createdAdm);
+            return createdAdm;
+          });
+        }
+      }
+
+      if (matchedAdmin) {
+        if (!matchedAdmin.active) throw new ApiError('ACCOUNT_DISABLED', 'This administrator account is deactivated.', 403);
+        Throttle.clear('fb', fb.uid);
+        const freshAdm = Store.mutate('admins', function (data) {
+          const x = data.admins.filter(function (y) { return y.adminId === matchedAdmin.adminId; })[0];
+          if (x) {
+            x.lastLoginAt = U.nowIso();
+            x.firebaseUid = fb.uid;
+            if (isVerifiedRealEmail && !x.contactEmail) x.contactEmail = fb.email;
+            return x;
+          }
+          return matchedAdmin;
+        });
+        const admSes = Session.create('admin', freshAdm);
+        Audit.log({ type: 'admin', id: freshAdm.adminId }, 'auth.firebase.exchange', freshAdm.username, 'OK', fb.email);
+        return { token: admSes.token, expiresAt: admSes.expiresAt, type: 'admin', role: freshAdm.role, user: Accounts.publicView(freshAdm), firebase: fb };
+      }
+      if (mode === 'admin') {
+        Throttle.fail('fb', fb.uid);
+        throw new ApiError('NOT_LINKED', 'This Firebase Google account is not linked to an active administrator account.', 401);
+      }
+    }
+
+    // 2. Check Student match (verified Google email OR previously bound firebaseUid; synthetic unverified accounts are never trusted without UID binding)
+    let matchedStu = Store.read('students').students.filter(function (s) {
+      if (s.firebaseUid && s.firebaseUid === fb.uid) return true;
+      if (!isVerifiedRealEmail) return false;
+      if (s.contactEmail && U.normEmail(s.contactEmail) === fb.email) return true;
+      return Array.isArray(s.linkedEmails) && s.linkedEmails.some(function (e) { return U.normEmail(e.email) === fb.email; });
+    })[0] || null;
+
+    if (!matchedStu && isVerifiedRealEmail) {
+      const fsStu = Firebase.findFirestoreAccount(fb, d.idToken);
+      if (fsStu && fsStu.type === 'student' && fsStu.doc && fsStu.doc.rollNumber) {
+        const fd = fsStu.doc;
+        matchedStu = Store.mutate('students', function (data) {
+          const byRoll = data.students.filter(function (s) {
+            return s.rollNumber.toLowerCase() === String(fd.rollNumber).trim().toLowerCase();
+          })[0];
+          if (byRoll) {
+            Students.linkEmailInData(data, byRoll, fb.email, { displayName: fb.displayName, addedBy: 'firestore_sync', verified: true });
+            byRoll.firebaseUid = fb.uid;
+            return byRoll;
+          }
+          const createdStu = {
+            studentId: fd.studentId || U.shortId('STU'),
+            rollNumber: V.roll(fd.rollNumber),
+            name: String(fd.name || fd.rollNumber).slice(0, 80),
+            active: fd.active !== false,
+            cred: Passwords.create(Passwords.generate() + Passwords.generate()),
+            firebaseUid: fb.uid,
+            sessionEpoch: 0,
+            createdAt: U.nowIso(),
+            createdBy: 'firestore_sync',
+            linkedEmails: [{ email: fb.email, displayName: fb.displayName || '', verified: true, addedBy: 'firestore_sync', addedAt: U.nowIso(), lastUsedAt: U.nowIso() }],
+            contactEmail: fb.email,
+            meta: fd.meta || null
+          };
+          data.students.push(createdStu);
+          return createdStu;
+        });
+      }
+    }
+
+    if (!matchedStu) {
+      Throttle.fail('fb', fb.uid);
+      throw new ApiError('NOT_LINKED', 'No active account is linked to this Firebase user yet.', 401);
+    }
+    if (!matchedStu.active) throw new ApiError('ACCOUNT_DISABLED', 'This account has been deactivated. Please contact your teacher.', 403);
+
+    Throttle.clear('fb', fb.uid);
+    const freshStu = Store.mutate('students', function (data) {
+      const x = data.students.filter(function (y) { return y.studentId === matchedStu.studentId; })[0];
+      if (x) {
+        x.lastLoginAt = U.nowIso();
+        x.firebaseUid = fb.uid;
+        if (isVerifiedRealEmail) {
+          Students.linkEmailInData(data, x, fb.email, { displayName: fb.displayName, addedBy: 'google_signin', verified: true });
+        }
+        return x;
+      }
+      return matchedStu;
+    });
+    const stuSes = Session.create('student', freshStu);
+    Audit.log({ type: 'student', id: freshStu.studentId }, 'auth.firebase.exchange', freshStu.rollNumber, 'OK', fb.email);
+    return { token: stuSes.token, expiresAt: stuSes.expiresAt, type: 'student', role: ROLE.STUDENT, user: Students.publicView(freshStu), firebase: fb };
+  },
   verifyGoogle(ctx) {
-    const email = V.email(ctx.data.email);
-    const displayName = V.optStr(ctx.data.displayName, 'displayName', 120);
+    let email = V.email(ctx.data.email);
+    let displayName = V.optStr(ctx.data.displayName, 'displayName', 120);
+    let verifiedUid = '';
+    if (ctx.data.idToken) {
+      const fb = Firebase.verifyIdToken(ctx.data.idToken);
+      if (fb.email && fb.emailVerified) {
+        email = fb.email;
+        if (!displayName && fb.displayName) displayName = fb.displayName;
+        verifiedUid = fb.uid;
+      }
+    }
     const now = U.nowIso();
     if (ctx.session.type === 'student') {
       const maxEmails = Config.portalSettings().maxLinkedEmails;
@@ -683,6 +999,7 @@ const Auth = {
         me.contactEmail = email;
         me.googleDisplayName = displayName || me.googleDisplayName || '';
         me.googleVerifiedAt = now;
+        if (verifiedUid) me.firebaseUid = verifiedUid;
         if (!Array.isArray(me.linkedEmails)) me.linkedEmails = [];
         const existing = me.linkedEmails.filter(function (e) { return U.normEmail(e.email) === email; })[0];
         if (existing) {
@@ -706,6 +1023,7 @@ const Auth = {
       me.contactEmail = email;
       me.googleDisplayName = displayName || me.googleDisplayName || '';
       me.googleVerifiedAt = now;
+      if (verifiedUid) me.firebaseUid = verifiedUid;
       return me;
     });
     Audit.log(ctx.session, 'auth.google.verify', updatedAdm.username, 'OK', email);
@@ -2211,11 +2529,13 @@ const Health = {
       github: { tokenConfigured: !!Props.get('GITHUB_TOKEN'), repo: Config.github().owner + '/' + Config.github().repo, branch: Config.github().branch },
       discord: { submission: !!Props.get('DISCORD_SUBMISSION_WEBHOOK'), security: !!Props.get('DISCORD_SECURITY_WEBHOOK'), system: !!Props.get('DISCORD_SYSTEM_WEBHOOK') },
       drive: { configured: !!Props.get('ROOT_FOLDER_ID'), ok: false }, sheets: { configured: !!Props.get('RESULTS_SHEET_ID'), ok: false },
+      firebase: { projectId: Firebase.projectId(), apiKeyConfigured: !!Firebase.apiKey(), ok: !!(Firebase.projectId() && Firebase.apiKey()) },
       scheduler: { lastTickAt: Props.get('LAST_TICK_AT') || null, triggersCount: (function () { try { return ScriptApp.getProjectTriggers().length; } catch (e) { return null; } })() }
     };
     try { Store.folder().getName(); out.drive.ok = true; } catch (e) { out.drive.error = 'unreachable'; }
     try { Ledger.ss().getName(); out.sheets.ok = true; } catch (e) { out.sheets.error = 'unreachable'; }
     if (deep && out.github.tokenConfigured) { try { out.github.check = Github.check(); } catch (e) { out.github.check = { ok: false, error: e.code }; } }
+    if (deep && out.firebase.apiKeyConfigured) { try { out.firebase.check = Firebase.check(); out.firebase.ok = out.firebase.check.ok; } catch (e) { out.firebase.check = { ok: false }; } }
     return out;
   },
   dashboard() {
@@ -2240,6 +2560,7 @@ const Health = {
     const d = ctx.data; const op = d.op || 'status';
     if (op === 'status') return Health.integrations(d.deep === true);
     if (op === 'testGithub') { const r = Github.check(); Store.mutate('config', function (c) { c.health.github = { ok: r.ok, at: r.at }; }); Audit.log(ctx.session, 'integration.testGithub', 'github', r.ok ? 'OK' : 'FAIL', ''); return r; }
+    if (op === 'testFirebase') { const r = Firebase.check(); Audit.log(ctx.session, 'integration.testFirebase', Firebase.projectId(), r.ok ? 'OK' : 'WARN', ''); return r; }
     if (op === 'testDiscord') { const r = Discord.test(V.oneOf(d.kind || 'system', ['submission', 'security', 'system'], 'kind')); Audit.log(ctx.session, 'integration.testDiscord', d.kind || 'system', r.ok ? 'OK' : 'FAIL', ''); return r; }
     if (op === 'update') {
       Perm.require(ctx.session, 'super');
@@ -2309,6 +2630,7 @@ const Router = {
       'auth/student/login':        { role: 'public',  h: function (c) { return Auth.studentLogin(c.data); } },
       'auth/student/emailLookup':  { role: 'public',  h: function (c) { return Auth.emailLookup(c.data); } },
       'auth/admin/login':          { role: 'public',  h: function (c) { return Auth.adminLogin(c.data); } },
+      'auth/firebase/exchange':    { role: 'public',  h: function (c) { return Auth.firebaseExchange(c.data); } },
       'auth/google/verify':        { role: 'any',     h: function (c) { return Auth.verifyGoogle(c); }, mutating: true },
       'auth/session':              { role: 'any',     h: function (c) { return Auth.session(c); } },
       'auth/student/logout':       { role: 'student', h: function (c) { return Auth.logout(c); }, mutating: true },
@@ -2493,6 +2815,7 @@ function triggerDailyBackup() {
 }
 
 function testGitHubConnection() { console.log(JSON.stringify(Github.check())); }
+function testFirebaseConnection() { console.log(JSON.stringify(Firebase.check())); }
 function testDiscordConnection() { ['submission', 'security', 'system'].forEach(function (k) { try { console.log(k + ': ' + JSON.stringify(Discord.test(k))); } catch (e) { console.log(k + ': ' + e.message); } }); }
 function runSyncNow() { console.log(JSON.stringify(Scheduler.tick())); }
 function verifyAllPublications() { Store.read('publications', { fresh: true }).publications.filter(function (p) { return p.status === 'PUBLISHED'; }).forEach(function (p) { console.log(p.publicationId + ': visible=' + Publisher.checkVisible(p)); }); }

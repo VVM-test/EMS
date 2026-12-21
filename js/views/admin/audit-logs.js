@@ -1,21 +1,47 @@
+import { listAuthAuditLogs } from '../../firebase-auth-db.js';
 import { gasCall } from '../../gas-client.js';
 import { ICONS } from '../../icons.js';
 import { bannerHtml, emptyStateHtml, loadingRowsHtml, pageHeaderHtml } from '../../ui.js';
 import { esc, formatIstDateTime, statusClass } from '../../utils.js';
 
-export function mountAuditLogs(container, { token }) {
-  const s = { entries: [], scope: 'own', limit: 100, filter: '', loading: true, error: null };
+export function mountAuditLogs(container, { token, isSuperAdmin, currentAdminUid }) {
+  const s = {
+    entries: [],
+    scope: isSuperAdmin ? 'all' : 'own',
+    limit: 100,
+    filter: '',
+    loading: true,
+    error: null,
+  };
 
   async function load() {
-    s.loading = true; s.error = null; paint();
+    s.loading = true;
+    s.error = null;
+    paint();
     try {
-      const res = await gasCall('admin/audit-logs', { limit: s.limit }, { token });
-      s.entries = res.data.entries || [];
-      s.scope = res.data.scope;
+      const [fbLogs, gasRes] = await Promise.all([
+        listAuthAuditLogs({
+          limitCount: s.limit,
+          onlyOwn: !isSuperAdmin,
+          actorUid: currentAdminUid,
+        }).catch(() => []),
+        token
+          ? gasCall('admin/audit-logs', { limit: s.limit }, { token, skipAuthHandler: true }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const merged = [
+        ...(fbLogs || []).map((e) => ({ ...e, source: 'Firebase' })),
+        ...((gasRes?.data?.entries || []).map((e) => ({ ...e, source: 'GAS' }))),
+      ].sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+
+      s.entries = merged.slice(0, s.limit);
+      s.scope = gasRes?.data?.scope || (isSuperAdmin ? 'all' : 'own');
     } catch (err) {
       s.error = err instanceof Error ? err.message : 'Failed to load audit logs.';
     } finally {
-      s.loading = false; paint();
+      s.loading = false;
+      paint();
     }
   }
 
@@ -24,10 +50,10 @@ export function mountAuditLogs(container, { token }) {
     const visible = q
       ? s.entries.filter(
           (e) =>
-            e.action.toLowerCase().includes(q) ||
-            e.actorId.toLowerCase().includes(q) ||
-            e.target.toLowerCase().includes(q) ||
-            e.detail.toLowerCase().includes(q),
+            String(e.action || '').toLowerCase().includes(q) ||
+            String(e.actorId || '').toLowerCase().includes(q) ||
+            String(e.target || '').toLowerCase().includes(q) ||
+            String(e.detail || '').toLowerCase().includes(q),
         )
       : s.entries;
 
@@ -35,7 +61,7 @@ export function mountAuditLogs(container, { token }) {
       title: 'Audit Logs',
       description:
         s.scope === 'all'
-          ? 'Showing system-wide audit records (Super Admin view).'
+          ? 'Showing Firebase authentication/account events and system audit records (Super Admin view).'
           : 'Showing your own account audit records (Admin scope).',
       actionsHtml: `
         <select class="select select-sm" id="aud-limit" style="width:auto;">
@@ -49,7 +75,7 @@ export function mountAuditLogs(container, { token }) {
 
     let table = '';
     if (s.loading) table = loadingRowsHtml(6);
-    else if (!visible.length) table = emptyStateHtml('No audit entries found', 'Operational actions will be recorded here automatically.');
+    else if (!visible.length) table = emptyStateHtml('No audit entries found', 'Authentication and operational actions will be recorded here automatically.');
     else {
       table = `<div class="table-wrap"><div class="table-scroll"><table class="data-table compact">
         <thead><tr><th>Timestamp (IST)</th><th>Actor</th><th>Action</th><th>Target</th><th>Outcome</th><th>Detail</th></tr></thead>
@@ -59,7 +85,7 @@ export function mountAuditLogs(container, { token }) {
               (e) => `<tr>
                 <td class="text-muted tabular" style="white-space:nowrap;">${esc(formatIstDateTime(e.timestamp))}</td>
                 <td class="mono" style="white-space:nowrap;">${esc(e.actorType)}: ${esc(e.actorId)}</td>
-                <td class="mono fw-500">${esc(e.action)}</td>
+                <td class="mono fw-500">${esc(e.action)} <span class="text-xs text-muted">(${esc(e.source)})</span></td>
                 <td>${esc(e.target || '—')}</td>
                 <td class="fw-600 ${statusClass(e.outcome)}">${esc(e.outcome)}</td>
                 <td class="text-muted truncate" style="max-width:260px;">${esc(e.detail || '—')}</td>
